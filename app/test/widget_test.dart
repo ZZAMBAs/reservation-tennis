@@ -8,15 +8,15 @@ import 'package:tennis_reservation/main.dart' as app;
 void main() {
   testWidgets('홈에서 마이페이지로 이동하고 돌아온다', (tester) async {
     await tester.pumpWidget(const app.TennisReservationApp());
-    expect(find.text('다음 예약 오픈'), findsOneWidget);
+    expect(find.text('로그인 후 이용할 수 있습니다.'), findsOneWidget);
 
     await tester.tap(find.text('마이페이지'));
     await tester.pumpAndSettle();
-    expect(find.text('알림 설정'), findsOneWidget);
+    expect(find.text('로그인 후 이용할 수 있습니다.'), findsOneWidget);
 
     await tester.tap(find.text('홈'));
     await tester.pumpAndSettle();
-    expect(find.text('다음 예약 오픈'), findsOneWidget);
+    expect(find.text('로그인 후 이용할 수 있습니다.'), findsOneWidget);
   });
 
   testWidgets('Firebase 설정이 없는 Android 디버그 앱에서 홈을 표시한다', (tester) async {
@@ -40,7 +40,7 @@ void main() {
 
     await app.main();
     await tester.pump();
-    expect(find.text('다음 예약 오픈'), findsOneWidget);
+    expect(find.text('로그인 후 이용할 수 있습니다.'), findsOneWidget);
   }, variant: TargetPlatformVariant({TargetPlatform.android}));
 
   testWidgets('마이페이지는 복원한 계정을 표시하고 로그인과 로그아웃을 처리한다', (tester) async {
