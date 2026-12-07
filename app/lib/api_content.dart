@@ -16,15 +16,22 @@ String _time(dynamic value) {
   return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)} (한국 시간)';
 }
 
-Widget _bookingLink(BuildContext context, dynamic raw) {
+Uri? _bookingUri(dynamic raw) {
   final uri = raw is String ? Uri.tryParse(raw) : null;
   if (uri == null ||
       uri.scheme != 'https' ||
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty) {
-    return const SizedBox.shrink();
+    return null;
   }
+  return uri;
+}
+
+Widget _bookingLink(BuildContext context, dynamic raw, [dynamic fallback]) {
+  final uri = _bookingUri(raw) ?? _bookingUri(fallback);
+  if (uri == null) return const SizedBox.shrink();
   return TextButton(
+    key: ValueKey('booking:$uri'),
     onPressed: () async {
       try {
         if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
@@ -125,9 +132,10 @@ class _HomeDataState extends State<HomeData> {
       });
     } catch (e) {
       if (mounted) {
-        setState(
-          () => error = e is ApiException ? e.message : '정보를 불러오지 못했습니다.',
-        );
+        setState(() {
+          data = null;
+          error = e is ApiException ? e.message : '정보를 불러오지 못했습니다.';
+        });
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -183,12 +191,13 @@ class _HomeDataState extends State<HomeData> {
                 '${_time(s['startsAt'])} ~ ${_time(s['endsAt'])}\n'
                 '${s['reservationType'] == 'resident' ? '거주자' : '일반'} · '
                 '가격: ${s['price'] == null ? '미확인' : '${s['price']}원'}\n'
-                '이용 제한: ${s['restriction'] ?? '없음'}\n'
+                '이용 제한: ${s['restriction'] ?? '미확인'}\n'
                 '관측 시각: ${_time(s['observedAt'])}',
               ),
               trailing: _bookingLink(
                 context,
-                s['reservationUrl'] ?? links[s['facilityId']],
+                s['reservationUrl'],
+                links[s['facilityId']],
               ),
             ),
           if (current['nextCursor'] != null)

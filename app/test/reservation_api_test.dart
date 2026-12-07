@@ -8,6 +8,45 @@ import 'package:tennis_reservation/reservation_api.dart';
 
 void main() {
   test(
+    'a dispatched PUT can commit to the old account after sign-out',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final received = Completer<void>();
+      final allowCommit = Completer<void>();
+      final database = <String, dynamic>{'a': 'old', 'b': 'unchanged'};
+      server.listen((request) async {
+        final token = request.headers.value('authorization');
+        final payload = jsonDecode(
+          await utf8.decoder.bind(request).join(),
+        ) as Map<String, dynamic>;
+        received.complete();
+        await allowCommit.future;
+        if (request.method == 'PUT' && token == 'Bearer a-token') {
+          database['a'] = payload['value'];
+        }
+        request.response.write(jsonEncode(payload));
+        await request.response.close();
+      });
+      var signedIn = true;
+      final identity = AccountIdentity(
+        uid: 'a',
+        token: () async => 'a-token',
+        isCurrent: () => signedIn,
+      );
+      final api = ReservationApi(
+        'http://127.0.0.1:${server.port}',
+        identity: identity,
+      );
+      final save = api.save({'value': 'new'});
+      await received.future;
+      signedIn = false;
+      allowCommit.complete();
+      await expectLater(save, throwsA(isA<ApiException>()));
+      expect(database, {'a': 'new', 'b': 'unchanged'});
+    },
+  );
+  test(
     'a delayed token cannot send a previous account save after a switch',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
