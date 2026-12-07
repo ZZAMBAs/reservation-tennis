@@ -87,6 +87,9 @@ class _TestAccountSession implements AccountSession {
   Stream<String?> get account => changes.stream;
 
   @override
+  Stream<AccountIdentity?> get identities => const Stream.empty();
+
+  @override
   Future<void> signIn() async {
     signInCalls++;
     final email = await signInResult.future;
