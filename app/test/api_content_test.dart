@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tennis_reservation/api_content.dart';
+import 'package:tennis_reservation/account_session.dart';
 import 'package:tennis_reservation/reservation_api.dart';
 
 class FakeApi extends ReservationApi {
@@ -55,6 +56,25 @@ class RefreshApi extends ReservationApi {
     if (calls == 2) throw const ApiException('refresh failed');
     return result;
   }
+}
+
+class IdentitySession implements AccountSession {
+  final changes = StreamController<AccountIdentity?>.broadcast();
+  @override
+  Stream<AccountIdentity?> get identities => changes.stream;
+  @override
+  Stream<String?> get account => const Stream.empty();
+  @override
+  Future<void> signIn() async {}
+  @override
+  Future<void> signOut() async {}
+}
+
+class AccountApi extends ReservationApi {
+  AccountApi(this.byIdentity) : super('http://localhost');
+  final Map<AccountIdentity, FakeApi> byIdentity;
+  @override
+  ReservationApi forAccount(AccountIdentity identity) => byIdentity[identity]!;
 }
 
 Map<String, dynamic> homeResult(String name) => {
@@ -143,5 +163,135 @@ void main() {
       find.byKey(const ValueKey('booking:https://example.test/book')),
       findsOneWidget,
     );
+  });
+  testWidgets(
+    'home shows booking link, slot details and freshness in Korean time',
+    (tester) async {
+      final api = FakeApi();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: HomeData(api: api)),
+        ),
+      );
+      api.loading.complete({
+        'facilities': [
+          {
+            'id': 'court',
+            'name': 'Court',
+            'reservationUrl': 'https://example.test/book',
+          },
+        ],
+        'openings': [],
+        'slots': [
+          {
+            'facilityId': 'court',
+            'court': 'A',
+            'reservationType': 'resident',
+            'startsAt': 0,
+            'endsAt': 3600000,
+            'observedAt': 0,
+            'price': 1000,
+            'restriction': '성인',
+          },
+        ],
+        'facilityStates': [
+          {'facilityId': 'court', 'status': 'current', 'checkedAt': 0},
+        ],
+        'nextCursor': null,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('공식 예약 페이지'), findsOneWidget);
+      expect(find.textContaining('거주자 · 가격: 1000원'), findsOneWidget);
+      expect(find.textContaining('이용 제한: 성인'), findsOneWidget);
+      expect(find.textContaining('관측 시각: 1970-01-01 09:00'), findsOneWidget);
+      expect(find.textContaining('마지막 확인: 1970-01-01 09:00'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'account switch discards late protected data and rejection clears it',
+    (tester) async {
+      final session = IdentitySession();
+      addTearDown(session.changes.close);
+      final oldApi = FakeApi();
+      final newApi = FakeApi();
+      final a = AccountIdentity(
+        uid: 'a',
+        token: () async => 'a',
+        isCurrent: () => true,
+      );
+      final b = AccountIdentity(
+        uid: 'a',
+        token: () async => 'b',
+        isCurrent: () => true,
+      );
+      final api = AccountApi({a: oldApi, b: newApi});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ApiContent(session: session, api: api, home: true),
+          ),
+        ),
+      );
+      session.changes.add(a);
+      await tester.pump();
+      session.changes.add(b);
+      await tester.pump();
+      newApi.loading.complete(homeResult('B court'));
+      await tester.pumpAndSettle();
+      expect(find.text('B court · 정상'), findsOneWidget);
+      oldApi.loading.complete(homeResult('A secret'));
+      await tester.pumpAndSettle();
+      expect(find.text('A secret · 정상'), findsNothing);
+      b.reject('access denied');
+      await tester.pump();
+      expect(find.text('B court · 정상'), findsNothing);
+      expect(find.text('access denied'), findsOneWidget);
+    },
+  );
+  testWidgets('home shows loading, facility status and empty data', (
+    tester,
+  ) async {
+    final api = FakeApi();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: HomeData(api: api)),
+      ),
+    );
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    api.loading.complete({
+      'facilities': [
+        {'id': 'court', 'name': '테스트 시설'},
+      ],
+      'openings': [],
+      'slots': [],
+      'facilityStates': [
+        {'facilityId': 'court', 'status': 'delayed', 'checkedAt': null},
+      ],
+      'nextCursor': null,
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('표시할 예약 정보가 없습니다.'), findsOneWidget);
+    expect(find.text('테스트 시설 · 조회 지연'), findsOneWidget);
+  });
+  testWidgets('saving alert setting preserves existing rules', (tester) async {
+    final api = FakeApi();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: PreferencesData(api: api)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('예약 오픈 알림'));
+    await tester.ensureVisible(find.text('설정 저장'));
+    await tester.tap(find.text('설정 저장'));
+    await tester.pumpAndSettle();
+    expect(api.saved!['openAlerts'], true);
+    expect(api.saved!['rules'][0]['weekdays'], [6]);
+    expect(find.text('설정을 저장했습니다.'), findsOneWidget);
+    await tester.tap(find.text('예약 오픈 알림'));
+    await tester.pump();
+    expect(find.text('설정을 저장했습니다.'), findsNothing);
   });
 }
