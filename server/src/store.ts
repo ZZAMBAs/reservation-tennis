@@ -97,11 +97,18 @@ export class Store {
 
   saveDevice(uid: string, installationId: string, pushTarget: string, activate: boolean, now: number): boolean {
     return this.transaction(() => {
-      if (!activate && this.device(uid)?.installationId !== installationId) return false;
+      if (!activate) {
+        if (this.device(uid)?.installationId !== installationId) return false;
+        const collision = this.database.prepare(`SELECT 1 FROM devices
+          WHERE uid <> ? AND (installation_id = ? OR push_target = ?)`).get(uid, installationId, pushTarget);
+        if (collision) return false;
+      }
       this.ensureAccount(uid, now);
       // Explicit activation may transfer this installation from a previously signed-in account.
-      this.database.prepare('DELETE FROM devices WHERE uid <> ? AND (installation_id = ? OR push_target = ?)')
-        .run(uid, installationId, pushTarget);
+      if (activate) {
+        this.database.prepare('DELETE FROM devices WHERE uid <> ? AND (installation_id = ? OR push_target = ?)')
+          .run(uid, installationId, pushTarget);
+      }
       this.database.prepare(`INSERT INTO devices VALUES (?, ?, ?, ?)
         ON CONFLICT(uid) DO UPDATE SET installation_id = excluded.installation_id,
           push_target = excluded.push_target, updated_at = excluded.updated_at`)

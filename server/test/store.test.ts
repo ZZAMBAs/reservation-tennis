@@ -36,6 +36,24 @@ test('new activation replaces the old device and old refresh or logout cannot ta
   } finally { database.close(); }
 });
 
+test('device refresh rejects another account identifier or push target without changing either device', () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    store.saveDevice('first', 'first-install', 'first-target', true, 1);
+    store.saveDevice('second', 'second-install', 'second-target', true, 2);
+    const first = store.device('first');
+    const second = store.device('second');
+    assert.equal(store.saveDevice('first', 'second-install', 'new-target', false, 3), false);
+    assert.equal(store.saveDevice('first', 'first-install', 'second-target', false, 4), false);
+    assert.deepEqual(store.device('first'), first);
+    assert.deepEqual(store.device('second'), second);
+    assert.equal(store.saveDevice('first', 'first-install', 'new-target', false, 5), true);
+    assert.equal(store.device('first')?.pushTarget, 'new-target');
+    assert.deepEqual(store.device('second'), second);
+  } finally { database.close(); }
+});
+
 test('facility and opening updates keep their IDs and cancellation removes upcoming results', () => {
   const database = openDatabase(':memory:');
   try {

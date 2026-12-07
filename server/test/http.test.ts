@@ -47,6 +47,14 @@ test('user APIs isolate accounts, validate requests and never return push target
     assert.equal((await call('/v1/me/device', 'test-user', 'DELETE', { installationId: 'first' })).status, 200);
     assert.deepEqual(await (await call('/v1/me/device')).json(), { installationId: 'second' });
     assert.deepEqual(await (await call('/v1/me/device', 'other-user')).json(), { installationId: null });
+    assert.deepEqual(await (await call('/v1/me/device', 'other-user', 'PUT', {
+      installationId: 'other', pushTarget: 'target-other', activate: true,
+    })).json(), { active: true });
+    assert.deepEqual(await (await call('/v1/me/device', 'other-user', 'PUT', {
+      installationId: 'other', pushTarget: 'target-second', activate: false,
+    })).json(), { active: false });
+    assert.deepEqual(await (await call('/v1/me/device')).json(), { installationId: 'second' });
+    assert.deepEqual(await (await call('/v1/me/device', 'other-user')).json(), { installationId: 'other' });
     database.close();
     assert.equal((await call('/healthz')).status, 503);
     const failure = await call('/v1/home');
