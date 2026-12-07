@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'account_card.dart';
 import 'account_session.dart';
+import 'reservation_api.dart';
+import 'api_content.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,13 +28,22 @@ Future<void> main() async {
       debugPrint('Android debug build started without Firebase configuration.');
     }
   }
-  runApp(TennisReservationApp(accountSession: accountSession));
+  final api = accountSession == null
+      ? null
+      : ReservationApi(
+          const String.fromEnvironment(
+            'API_BASE_URL',
+            defaultValue: 'http://10.0.2.2:3000',
+          ),
+        );
+  runApp(TennisReservationApp(accountSession: accountSession, api: api));
 }
 
 class TennisReservationApp extends StatelessWidget {
-  const TennisReservationApp({super.key, this.accountSession});
+  const TennisReservationApp({super.key, this.accountSession, this.api});
 
   final AccountSession? accountSession;
+  final ReservationApi? api;
 
   @override
   Widget build(BuildContext context) {
@@ -42,15 +53,16 @@ class TennisReservationApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF183C30)),
       ),
-      home: ReservationShell(accountSession: accountSession),
+      home: ReservationShell(accountSession: accountSession, api: api),
     );
   }
 }
 
 class ReservationShell extends StatefulWidget {
-  const ReservationShell({super.key, this.accountSession});
+  const ReservationShell({super.key, this.accountSession, this.api});
 
   final AccountSession? accountSession;
+  final ReservationApi? api;
 
   @override
   State<ReservationShell> createState() => _ReservationShellState();
@@ -58,6 +70,7 @@ class ReservationShell extends StatefulWidget {
 
 class _ReservationShellState extends State<ReservationShell> {
   int _selectedIndex = 0;
+  int _homeRevision = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -66,8 +79,17 @@ class _ReservationShellState extends State<ReservationShell> {
       body: IndexedStack(
         index: _selectedIndex,
         children: [
-          const HomePage(),
-          MyPage(accountSession: widget.accountSession),
+          ApiContent(
+            key: ValueKey(_homeRevision),
+            session: widget.accountSession,
+            api: widget.api,
+            home: true,
+          ),
+          MyPage(
+            accountSession: widget.accountSession,
+            api: widget.api,
+            onSaved: () => setState(() => _homeRevision++),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -91,57 +113,22 @@ class _ReservationShellState extends State<ReservationShell> {
   }
 }
 
-class HomePage extends StatelessWidget {
-  const HomePage({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: const [
-        Card(
-          child: ListTile(
-            leading: Icon(Icons.event_outlined),
-            title: Text('다음 예약 오픈'),
-            subtitle: Text('확인된 일정이 없습니다.'),
-          ),
-        ),
-        Card(
-          child: ListTile(
-            leading: Icon(Icons.sports_tennis),
-            title: Text('예약 가능한 자리'),
-            subtitle: Text('표시할 예약 정보가 없습니다.'),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class MyPage extends StatelessWidget {
-  const MyPage({super.key, this.accountSession});
-
+  const MyPage({super.key, this.accountSession, this.api, this.onSaved});
   final AccountSession? accountSession;
-
+  final ReservationApi? api;
+  final VoidCallback? onSaved;
   @override
   Widget build(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         AccountCard(session: accountSession),
-        const Card(
-          child: ListTile(
-            leading: Icon(Icons.favorite_outline),
-            title: Text('관심 시설'),
-            subtitle: Text('등록된 시설이 없습니다.'),
-          ),
-        ),
-        const Card(
-          child: ListTile(
-            leading: Icon(Icons.notifications_outlined),
-            title: Text('알림 설정'),
-            subtitle: Text('저장된 알림 조건이 없습니다.'),
-          ),
+        ApiContent(
+          session: accountSession,
+          api: api,
+          home: false,
+          onSaved: onSaved,
         ),
       ],
     );
