@@ -1,0 +1,335 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'account_session.dart';
+import 'reservation_api.dart';
+
+String _time(dynamic value) {
+  if (value is! int) return '확인되지 않음';
+  final d = DateTime.fromMillisecondsSinceEpoch(
+    value,
+    isUtc: true,
+  ).add(const Duration(hours: 9));
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)} (한국 시간)';
+}
+
+class ApiContent extends StatelessWidget {
+  const ApiContent({
+    super.key,
+    required this.session,
+    required this.api,
+    required this.home,
+    this.onSaved,
+  });
+  final AccountSession? session;
+  final ReservationApi? api;
+  final bool home;
+  final VoidCallback? onSaved;
+  @override
+  Widget build(BuildContext context) {
+    if (session == null || api == null) {
+      return const ListTile(title: Text('로그인 후 이용할 수 있습니다.'));
+    }
+    return StreamBuilder<String?>(
+      stream: session!.account,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return const ListTile(title: Text('계정 상태를 확인하지 못했습니다.'));
+        }
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.data == null) {
+          return const ListTile(title: Text('로그인 후 이용할 수 있습니다.'));
+        }
+        return home
+            ? HomeData(key: ValueKey(snapshot.data), api: api!)
+            : PreferencesData(
+                key: ValueKey(snapshot.data),
+                api: api!,
+                onSaved: onSaved,
+              );
+      },
+    );
+  }
+}
+
+class HomeData extends StatefulWidget {
+  const HomeData({super.key, required this.api});
+  final ReservationApi api;
+  @override
+  State<HomeData> createState() => _HomeDataState();
+}
+
+class _HomeDataState extends State<HomeData> {
+  Map<String, dynamic>? data;
+  String? error;
+  bool busy = true;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(load());
+  }
+
+  Future<void> load([String? cursor]) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final result = await widget.api.home(cursor);
+      if (!mounted) return;
+      setState(() {
+        if (cursor != null && data != null) {
+          result['slots'] = [
+            ...data!['slots'] as List,
+            ...result['slots'] as List,
+          ];
+        }
+        data = result;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiException ? e.message : '정보를 불러오지 못했습니다.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = data;
+    final names = {
+      for (final f in (current?['facilities'] as List? ?? []))
+        f['id']: f['name'],
+    };
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('다음 예약 오픈'),
+        if (busy) const LinearProgressIndicator(),
+        if (error != null)
+          ListTile(
+            title: Text(error!),
+            trailing: TextButton(
+              onPressed: busy ? null : () => load(),
+              child: const Text('다시 시도'),
+            ),
+          ),
+        if (current != null) ...[
+          if ((current['openings'] as List).isEmpty)
+            const ListTile(title: Text('확인된 일정이 없습니다.')),
+          for (final o in current['openings'] as List)
+            ListTile(
+              title: Text(
+                '${names[o['facilityId']] ?? o['facilityId']} · ${o['reservationType'] == 'resident' ? '거주자' : '일반'}',
+              ),
+              subtitle: Text(
+                '${_time(o['opensAt'])}\n이용 기간 ${o['periodStart']} ~ ${o['periodEnd']}',
+              ),
+            ),
+          const Text('예약 가능한 자리'),
+          if ((current['slots'] as List).isEmpty)
+            const ListTile(title: Text('표시할 예약 정보가 없습니다.')),
+          for (final s in current['slots'] as List)
+            ListTile(
+              title: Text(
+                '${names[s['facilityId']] ?? s['facilityId']} · ${s['court']}',
+              ),
+              subtitle: Text('${_time(s['startsAt'])} ~ ${_time(s['endsAt'])}'),
+            ),
+          if (current['nextCursor'] != null)
+            TextButton(
+              onPressed: busy
+                  ? null
+                  : () => load(current['nextCursor'] as String),
+              child: const Text('더 보기'),
+            ),
+          for (final s in current['facilityStates'] as List)
+            ListTile(
+              title: Text(
+                '${names[s['facilityId']] ?? s['facilityId']} · ${switch (s['status']) {
+                  'current' => '정상',
+                  'delayed' => '조회 지연',
+                  _ => '오픈 일정만 제공',
+                }}',
+              ),
+              subtitle: Text('마지막 확인: ${_time(s['checkedAt'])}'),
+            ),
+          TextButton(
+            onPressed: busy ? null : () => load(),
+            child: const Text('새로고침'),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class PreferencesData extends StatefulWidget {
+  const PreferencesData({super.key, required this.api, this.onSaved});
+  final ReservationApi api;
+  final VoidCallback? onSaved;
+  @override
+  State<PreferencesData> createState() => _PreferencesDataState();
+}
+
+class _PreferencesDataState extends State<PreferencesData> {
+  List facilities = [];
+  Map<String, dynamic>? settings;
+  String? error;
+  String? message;
+  bool busy = true;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(load());
+  }
+
+  Future<void> load() async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final results = await Future.wait([
+        widget.api.facilities(),
+        widget.api.preferences(),
+      ]);
+      if (mounted) {
+        setState(() {
+          facilities = results[0]['facilities'] as List;
+          settings = results[1];
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiException ? e.message : '설정을 불러오지 못했습니다.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> save() async {
+    setState(() {
+      busy = true;
+      error = null;
+      message = null;
+    });
+    try {
+      final result = await widget.api.save(settings!);
+      if (mounted) {
+        setState(() {
+          settings = result;
+          message = '설정을 저장했습니다.';
+        });
+        widget.onSaved?.call();
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiException ? e.message : '설정을 저장하지 못했습니다.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = settings;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const ListTile(title: Text('관심 시설')),
+        if (busy) const LinearProgressIndicator(),
+        if (error != null)
+          ListTile(
+            title: Text(error!),
+            trailing: value == null
+                ? TextButton(
+                    onPressed: busy ? null : load,
+                    child: const Text('다시 시도'),
+                  )
+                : null,
+          ),
+        if (message != null) Text(message!),
+        if (value != null) ...[
+          for (final f in facilities) ...[
+            ListTile(title: Text(f['name'] as String)),
+            for (final type in f['reservationTypes'] as List)
+              CheckboxListTile(
+                title: Text(type == 'resident' ? '거주자' : '일반'),
+                value: (value['selections'] as List).any(
+                  (s) =>
+                      s['facilityId'] == f['id'] &&
+                      (s['types'] as List).contains(type),
+                ),
+                onChanged: busy
+                    ? null
+                    : (checked) => setState(() {
+                        final selections = value['selections'] as List;
+                        final index = selections.indexWhere(
+                          (s) => s['facilityId'] == f['id'],
+                        );
+                        if (checked == true) {
+                          if (index < 0) {
+                            selections.add({
+                              'facilityId': f['id'],
+                              'types': [type],
+                            });
+                          } else {
+                            (selections[index]['types'] as List).add(type);
+                          }
+                        } else if (index >= 0) {
+                          (selections[index]['types'] as List).remove(type);
+                          if ((selections[index]['types'] as List).isEmpty) {
+                            selections.removeAt(index);
+                            (value['rules'] as List).removeWhere(
+                              (r) => r['facilityId'] == f['id'],
+                            );
+                          }
+                        }
+                        message = null;
+                      }),
+              ),
+          ],
+          const ListTile(title: Text('알림 설정')),
+          SwitchListTile(
+            title: const Text('예약 오픈 알림'),
+            value: value['openAlerts'] as bool,
+            onChanged: busy
+                ? null
+                : (v) => setState(() => value['openAlerts'] = v),
+          ),
+          SwitchListTile(
+            title: const Text('빈자리 알림'),
+            value: value['vacancyAlerts'] as bool,
+            onChanged: busy
+                ? null
+                : (v) => setState(() => value['vacancyAlerts'] = v),
+          ),
+          if ((value['rules'] as List).isNotEmpty)
+            const ListTile(
+              subtitle: Text(
+                '기존 요일·시간·날짜 조건을 유지합니다. 시설 선택을 해제하면 해당 조건도 삭제됩니다.',
+              ),
+            ),
+          FilledButton(
+            onPressed: busy ? null : save,
+            child: const Text('설정 저장'),
+          ),
+        ],
+      ],
+    );
+  }
+}
