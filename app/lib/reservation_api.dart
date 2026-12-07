@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-typedef TokenProvider = Future<String?> Function();
+import 'account_session.dart';
 
 class ApiException implements Exception {
   const ApiException(this.message);
@@ -9,10 +9,16 @@ class ApiException implements Exception {
 }
 
 class ReservationApi {
-  ReservationApi(this.baseUrl, this.tokenProvider, {HttpClient? client})
+  ReservationApi(this.baseUrl, {HttpClient? client, this.identity})
     : _client = client ?? HttpClient();
+  ReservationApi forAccount(AccountIdentity identity) =>
+      ReservationApi(baseUrl, client: _client, identity: identity);
   final String baseUrl;
-  final TokenProvider tokenProvider;
+  final AccountIdentity? identity;
+  void _checkSession() {
+    if (identity?.active != true) throw const ApiException('계정 세션이 변경되었습니다.');
+  }
+
   final HttpClient _client;
 
   Future<Map<String, dynamic>> request(
@@ -21,7 +27,9 @@ class ReservationApi {
     Map<String, dynamic>? body,
     String? cursor,
   }) async {
-    final token = await tokenProvider();
+    _checkSession();
+    final token = await identity!.token();
+    _checkSession();
     if (token == null || token.isEmpty) throw const ApiException('로그인이 필요합니다.');
     final base = Uri.parse(baseUrl);
     if (base.host.isEmpty ||
@@ -39,11 +47,14 @@ class ReservationApi {
       final request = await _client
           .openUrl(method, uri)
           .timeout(const Duration(seconds: 15));
+      _checkSession();
+      request.followRedirects = false;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       if (body != null) {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
+      _checkSession();
       final response = await request.close().timeout(
         const Duration(seconds: 15),
       );
@@ -51,13 +62,18 @@ class ReservationApi {
           .bind(response)
           .join()
           .timeout(const Duration(seconds: 15));
+      _checkSession();
       if (response.statusCode != 200) {
-        throw ApiException(switch (response.statusCode) {
+        final message = switch (response.statusCode) {
           401 => '로그인이 만료되었습니다. 다시 로그인해 주세요.',
           403 => '승인되지 않은 계정입니다.',
           400 => '설정 값을 확인해 주세요.',
           _ => '서버 요청에 실패했습니다. 다시 시도해 주세요.',
-        });
+        };
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          identity!.reject(message);
+        }
+        throw ApiException(message);
       }
       return jsonDecode(text) as Map<String, dynamic>;
     } on ApiException {

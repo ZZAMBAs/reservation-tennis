@@ -35,9 +35,6 @@ Future<void> main() async {
             'API_BASE_URL',
             defaultValue: 'http://10.0.2.2:3000',
           ),
-          () =>
-              FirebaseAuth.instance.currentUser?.getIdToken() ??
-              Future.value(null),
         );
   runApp(TennisReservationApp(accountSession: accountSession, api: api));
 }

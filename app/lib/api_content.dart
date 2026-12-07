@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'account_session.dart';
 import 'reservation_api.dart';
@@ -13,6 +14,30 @@ String _time(dynamic value) {
   ).add(const Duration(hours: 9));
   String two(int n) => n.toString().padLeft(2, '0');
   return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)} (한국 시간)';
+}
+
+Widget _bookingLink(BuildContext context, dynamic raw) {
+  final uri = raw is String ? Uri.tryParse(raw) : null;
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return const SizedBox.shrink();
+  }
+  return TextButton(
+    onPressed: () async {
+      try {
+        if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+      } catch (_) {
+        // Show the same message for unavailable browsers and launch failures.
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('예약 페이지를 열지 못했습니다.')));
+      }
+    },
+    child: const Text('공식 예약 페이지'),
+  );
 }
 
 class ApiContent extends StatelessWidget {
@@ -32,8 +57,8 @@ class ApiContent extends StatelessWidget {
     if (session == null || api == null) {
       return const ListTile(title: Text('로그인 후 이용할 수 있습니다.'));
     }
-    return StreamBuilder<String?>(
-      stream: session!.account,
+    return StreamBuilder<AccountIdentity?>(
+      stream: session!.identities,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return const ListTile(title: Text('계정 상태를 확인하지 못했습니다.'));
@@ -44,13 +69,21 @@ class ApiContent extends StatelessWidget {
         if (snapshot.data == null) {
           return const ListTile(title: Text('로그인 후 이용할 수 있습니다.'));
         }
-        return home
-            ? HomeData(key: ValueKey(snapshot.data), api: api!)
-            : PreferencesData(
-                key: ValueKey(snapshot.data),
-                api: api!,
-                onSaved: onSaved,
-              );
+        final identity = snapshot.data!;
+        return ValueListenableBuilder<String?>(
+          valueListenable: identity.rejected,
+          builder: (context, rejected, _) {
+            if (rejected != null) return ListTile(title: Text(rejected));
+            final bound = api!.forAccount(identity);
+            return home
+                ? HomeData(key: ObjectKey(identity), api: bound)
+                : PreferencesData(
+                    key: ObjectKey(identity),
+                    api: bound,
+                    onSaved: onSaved,
+                  );
+          },
+        );
       },
     );
   }
@@ -108,6 +141,10 @@ class _HomeDataState extends State<HomeData> {
       for (final f in (current?['facilities'] as List? ?? []))
         f['id']: f['name'],
     };
+    final links = {
+      for (final f in (current?['facilities'] as List? ?? []))
+        f['id']: f['reservationUrl'],
+    };
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -132,6 +169,7 @@ class _HomeDataState extends State<HomeData> {
               subtitle: Text(
                 '${_time(o['opensAt'])}\n이용 기간 ${o['periodStart']} ~ ${o['periodEnd']}',
               ),
+              trailing: _bookingLink(context, links[o['facilityId']]),
             ),
           const Text('예약 가능한 자리'),
           if ((current['slots'] as List).isEmpty)
@@ -141,7 +179,17 @@ class _HomeDataState extends State<HomeData> {
               title: Text(
                 '${names[s['facilityId']] ?? s['facilityId']} · ${s['court']}',
               ),
-              subtitle: Text('${_time(s['startsAt'])} ~ ${_time(s['endsAt'])}'),
+              subtitle: Text(
+                '${_time(s['startsAt'])} ~ ${_time(s['endsAt'])}\n'
+                '${s['reservationType'] == 'resident' ? '거주자' : '일반'} · '
+                '가격: ${s['price'] == null ? '미확인' : '${s['price']}원'}\n'
+                '이용 제한: ${s['restriction'] ?? '없음'}\n'
+                '관측 시각: ${_time(s['observedAt'])}',
+              ),
+              trailing: _bookingLink(
+                context,
+                s['reservationUrl'] ?? links[s['facilityId']],
+              ),
             ),
           if (current['nextCursor'] != null)
             TextButton(
@@ -309,14 +357,20 @@ class _PreferencesDataState extends State<PreferencesData> {
             value: value['openAlerts'] as bool,
             onChanged: busy
                 ? null
-                : (v) => setState(() => value['openAlerts'] = v),
+                : (v) => setState(() {
+                    value['openAlerts'] = v;
+                    message = null;
+                  }),
           ),
           SwitchListTile(
             title: const Text('빈자리 알림'),
             value: value['vacancyAlerts'] as bool,
             onChanged: busy
                 ? null
-                : (v) => setState(() => value['vacancyAlerts'] = v),
+                : (v) => setState(() {
+                    value['vacancyAlerts'] = v;
+                    message = null;
+                  }),
           ),
           if ((value['rules'] as List).isNotEmpty)
             const ListTile(
