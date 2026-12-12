@@ -24,7 +24,8 @@ export function home(store: Store, uid: string, now: number, cursor?: string) {
     const check = store.database.prepare('SELECT * FROM facility_checks WHERE facility_id = ?').get(facility.id);
     const checkedAt = check?.last_success_at as number | null | undefined;
     const fresh = checkedAt != null && facility.staleAfterMs != null && now - checkedAt <= facility.staleAfterMs;
-    if (facility.supportMode !== 'open_only' && fresh) {
+    const status = facility.supportMode === 'open_only' ? 'open_only' : !fresh || check?.error ? 'delayed' : 'current';
+    if (status === 'current') {
       const rows = store.database.prepare(`SELECT * FROM slots WHERE facility_id = ?
         AND available = 1 AND starts_at > ? AND observed_at = ?`).all(facility.id, now, checkedAt);
       for (const row of rows) {
@@ -40,7 +41,7 @@ export function home(store: Store, uid: string, now: number, cursor?: string) {
     }
     return {
       facilityId: facility.id, checkedAt: checkedAt ?? null,
-      status: facility.supportMode === 'open_only' ? 'open_only' : !fresh || check?.error ? 'delayed' : 'current',
+      status,
       openingKnown: nextOpenings.some((opening) => opening.facilityId === facility.id),
     };
   });

@@ -36,6 +36,38 @@ test('home uses selected facilities and types, with stable 10-item pages indepen
   } finally { database.close(); }
 });
 
+test('failed checks hide even fresh slots until a successful recovery', () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    store.saveFacility({ id: 'test', provider: 'sample', name: 'Test', reservationUrl: 'https://example.com/',
+      supportMode: 'public_page', reservationTypes: ['general'], staleAfterMs: 5000, checkedAt: 1000 });
+    store.saveSettings('user', { selections: [{ facilityId: 'test', types: ['general'] }],
+      openAlerts: true, vacancyAlerts: true, rules: [] }, 1);
+    database.prepare('INSERT INTO facility_checks VALUES (?, ?, ?, ?)').run('test', 1000, 1000, null);
+    database.prepare('INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('slot', 'test', '1', 'general', 100_000, 200_000, 1, 1000, null, null, null);
+    assert.equal(home(store, 'user', 1500).slots.length, 1);
+    database.prepare('UPDATE facility_checks SET last_attempt_at = ?, error = ? WHERE facility_id = ?')
+      .run(1600, 'failed', 'test');
+    const delayed = home(store, 'user', 1600);
+    assert.equal(delayed.facilityStates[0].status, 'delayed');
+    assert.equal(delayed.facilityStates[0].checkedAt, 1000);
+    assert.deepEqual(delayed.slots, []);
+    assert.deepEqual(home(store, 'other', 1600).slots, []);
+    database.prepare('UPDATE facility_checks SET last_success_at = ?, last_attempt_at = ?, error = NULL WHERE facility_id = ?')
+      .run(1700, 1700, 'test');
+    database.prepare('UPDATE slots SET observed_at = ? WHERE id = ?').run(1700, 'slot');
+    const recovered = home(store, 'user', 1700);
+    assert.equal(recovered.facilityStates[0].status, 'current');
+    assert.equal(recovered.slots.length, 1);
+    assert.deepEqual(home(store, 'user', 6701).slots, []);
+    database.prepare('UPDATE facilities SET support_mode = ? WHERE id = ?').run('open_only', 'test');
+    assert.equal(home(store, 'user', 1700).facilityStates[0].status, 'open_only');
+    assert.deepEqual(home(store, 'user', 1700).slots, []);
+  } finally { database.close(); }
+});
+
 test('Gwangmyeong remains open-only even for a legacy collection-enabled catalog row', () => {
   const database = openDatabase(':memory:');
   try {
