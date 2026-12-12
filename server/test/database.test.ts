@@ -8,6 +8,27 @@ import { openDatabase } from '../src/database.ts';
 import { migrate, migrations } from '../src/migrations.ts';
 import { Store } from '../src/store.ts';
 
+test('continuity migration retains accounts and fails closed for legacy transition metadata', () => {
+  const database = new DatabaseSync(':memory:');
+  try {
+    database.exec('PRAGMA foreign_keys = ON');
+    migrate(database, migrations.slice(0, -1));
+    database.prepare('INSERT INTO accounts VALUES (?, ?)').run('user', 1);
+    database.prepare('INSERT INTO account_settings VALUES (?, ?, ?)').run('user', '{}', 1);
+    database.prepare(`INSERT INTO facilities (id, provider, name, reservation_url, reservation_types)
+      VALUES ('test', 'fake', 'Test', 'https://example.com/', '["general"]')`).run();
+    database.prepare(`INSERT INTO transition_outbox (facility_id, scope, sequence, slot_id, expires_at, next_attempt_at)
+      VALUES ('test', 'day', 1, 'court', 100, 1)`).run();
+    database.prepare(`INSERT INTO transition_metadata VALUES ('test', 'day', 1, 'court', 1, 10, 20, 'general')`).run();
+    migrate(database);
+    assert.equal(database.prepare('SELECT settings_epoch FROM transition_metadata').get()?.settings_epoch, null);
+    assert.equal(database.prepare('SELECT settings_epoch FROM account_revisions WHERE uid = ?').get('user')?.settings_epoch, 0);
+    database.prepare('UPDATE account_settings SET document = ? WHERE uid = ?').run('{}', 'user');
+    assert.equal(database.prepare('SELECT settings_epoch FROM account_revisions WHERE uid = ?').get('user')?.settings_epoch, 1);
+    assert.equal(database.prepare('PRAGMA foreign_key_check').all().length, 0);
+  } finally { database.close(); }
+});
+
 test('snapshot migration follows device credentials for both older schema versions', () => {
   for (const version of [3, 4]) {
     const database = new DatabaseSync(':memory:');

@@ -202,3 +202,37 @@ test('completion fails closed on opt-out, changed settings or device, lost owner
     } finally { database.close(); }
   }
 });
+
+test('recreated identical device invalidates an old claim and re-opt-in cannot revive an old event', () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    store.saveFacility({ id: 'test', provider: 'fake', name: 'Test', reservationUrl: 'https://example.com/',
+      supportMode: 'public_page', staleAfterMs: 100_000, reservationTypes: ['general'], checkedAt: null });
+    const settings = (enabled: boolean) => ({ selections: [{ facilityId: 'test', types: ['general'] }],
+      openAlerts: false, vacancyAlerts: enabled, rules: [] });
+    for (const uid of ['first', 'second']) {
+      store.saveSettings(uid, settings(true), 1);
+      store.saveDevice(uid, uid, `target-${uid}`, true, 1);
+    }
+    const observation = (sequence: number, state: 'occupied' | 'available') => ({ status: 'success' as const,
+      complete: true as const, facilityId: 'test', scope: 'day', sequence,
+      slots: [{ id: 'court', state, startsAt: 1_800_000_000_000, endsAt: 1_800_003_600_000, reservationType: 'general' as const }] });
+    recordObservation(store, 'test', 'day', 1, observation(1, 'occupied'), 100, 100);
+    recordObservation(store, 'test', 'day', 2, observation(2, 'available'), 101, 101);
+    const key = { facilityId: 'test', scope: 'day', sequence: 2, slotId: 'court' };
+    // Re-opt-in before materialization, even with the same timestamp, must not qualify.
+    store.saveSettings('second', settings(false), 1);
+    store.saveSettings('second', settings(true), 1);
+    assert.equal(materializeRecipients(store, key, 101, () => 101, () => true), 1);
+    const claim = claimRecipientSimulation(store, key, 'first', 101, () => 101, () => true)!;
+    store.removeDevice('first', 'first');
+    store.saveDevice('first', 'first', 'target-first', true, 1);
+    finishRecipientSimulation(store, key, 'first', claim, 'success', 102, () => 102, () => true);
+    assert.equal(database.prepare("SELECT delivered FROM recipient_events WHERE uid = 'first'").get()?.delivered, 0);
+    store.saveSettings('first', settings(false), 1);
+    store.saveSettings('first', settings(true), 1);
+    assert.equal(claimRecipientSimulation(store, key, 'first', 30_101, () => 30_101, () => true), null);
+    assert.equal(materializeRecipients(store, key, 101, () => 101, () => true), 0);
+  } finally { database.close(); }
+});

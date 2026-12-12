@@ -43,7 +43,9 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
         DO UPDATE SET observed_at = excluded.observed_at`).run(facilityId, scope, observedAt);
     }
     const enqueue = store.database.prepare('INSERT OR IGNORE INTO transition_outbox (facility_id, scope, sequence, slot_id, expires_at, next_attempt_at) VALUES (?, ?, ?, ?, ?, ?)');
-    const metadata = store.database.prepare('INSERT OR IGNORE INTO transition_metadata VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const metadata = store.database.prepare(`INSERT OR IGNORE INTO transition_metadata
+      (facility_id, scope, sequence, slot_id, observed_at, starts_at, ends_at, reservation_type, settings_epoch)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT value FROM settings_change_clock WHERE id = 1))`);
     for (const id of transitions) {
       enqueue.run(facilityId, scope, attempt, id, now + 300_000, now);
       const slot = valid.get(id)!;
