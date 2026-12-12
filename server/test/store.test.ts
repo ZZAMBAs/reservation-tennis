@@ -55,6 +55,11 @@ test('installation proof permits account switch but collisions and incorrect pro
     assert.equal(store.device('other')?.pushTarget, 'new-target');
     assert.notEqual(database.prepare('SELECT secret_hash FROM device_credentials WHERE uid = ?').get('other')?.secret_hash, secret);
     assert.equal(store.saveDevice('first', 'phone', 'target', true, 7, wrong), false);
+    for (const malformed of ['', 'ff', 'z'.repeat(64), 'a'.repeat(66)]) {
+      database.prepare('UPDATE device_credentials SET secret_hash = ? WHERE uid = ?').run(malformed, 'other');
+      assert.equal(store.saveDevice('first', 'phone', 'target', true, 8, secret), false);
+      assert.equal(store.device('other')?.installationId, 'phone');
+    }
   } finally { database.close(); }
 });
 
