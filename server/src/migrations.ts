@@ -76,6 +76,7 @@ export const migrations: readonly string[] = [
     facility_id TEXT NOT NULL REFERENCES facilities(id),
     scope TEXT NOT NULL,
     sequence INTEGER NOT NULL,
+    attempt_sequence INTEGER NOT NULL,
     slots TEXT NOT NULL CHECK (json_valid(slots)),
     last_status TEXT NOT NULL CHECK (last_status IN ('success', 'failed', 'incomplete')),
     PRIMARY KEY (facility_id, scope)
