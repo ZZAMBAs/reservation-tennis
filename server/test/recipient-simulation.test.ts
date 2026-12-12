@@ -15,7 +15,7 @@ async function simulateRecipient(store: Store, key: { facilityId: string; scope:
   if (!claim) return false;
   let outcome: 'success' | 'failure' = 'success';
   try { await fake(); } catch { outcome = 'failure'; }
-  finishRecipientSimulation(store, key, uid, claim, outcome, clock(), reference);
+  finishRecipientSimulation(store, key, uid, claim, outcome, clock(), reference, verify);
   return true;
 }
 
@@ -113,9 +113,13 @@ test('a superseded event cannot revive after re-opening and temporary ownership 
     assert.equal(materializeRecipients(store, key, 101, () => 101, (uid) => uid === 'first'), 1);
     assert.equal(materializeRecipients(store, key, 101, () => 101, () => true), 1);
     const oldClaim = claimRecipientSimulation(store, key, 'first', 101, () => 101, () => true)!;
+    database.close();
+    database = openDatabase(join(directory, 'test.sqlite'));
+    store = new Store(database);
+    assert.equal(claimRecipientSimulation(store, key, 'first', 102, () => 102, () => true), null);
     recordObservation(store, 'test', 'day', 3, input(3, 'occupied'), 102, 102);
     recordObservation(store, 'test', 'day', 4, input(4, 'available'), 103, 103);
-    finishRecipientSimulation(store, key, 'first', oldClaim, 'success', 103, () => 103);
+    finishRecipientSimulation(store, key, 'first', oldClaim, 'success', 103, () => 103, () => true);
     assert.equal(database.prepare("SELECT delivered FROM recipient_events WHERE uid = 'first' AND sequence = 2").get()?.delivered, 0);
     database.close();
     database = openDatabase(join(directory, 'test.sqlite'));
@@ -155,10 +159,46 @@ test('expired lease cannot overwrite the newer lease outcome', () => {
     materializeRecipients(store, key, 11, () => 11, () => true);
     const stale = claimRecipientSimulation(store, key, 'user', 11, () => 11, () => true)!;
     const current = claimRecipientSimulation(store, key, 'user', 30_011, () => 30_011, () => true)!;
-    finishRecipientSimulation(store, key, 'user', current, 'failure', 30_011, () => 30_011);
-    finishRecipientSimulation(store, key, 'user', stale, 'success', 30_011, () => 30_011);
+    finishRecipientSimulation(store, key, 'user', current, 'failure', 30_011, () => 30_011, () => true);
+    finishRecipientSimulation(store, key, 'user', stale, 'success', 30_011, () => 30_011, () => true);
     const row = database.prepare('SELECT delivered, next_attempt_at FROM recipient_events').get();
     assert.equal(row?.delivered, 0);
     assert.equal(row?.next_attempt_at, 60_011);
   } finally { database.close(); }
+});
+
+test('completion fails closed on opt-out, changed settings or device, lost ownership and expired lease', () => {
+  for (const scenario of ['optout', 'settings', 'device', 'ownership', 'lease', 'missing-verifier']) {
+    const database = openDatabase(':memory:');
+    try {
+      const store = new Store(database);
+      store.saveFacility({ id: 'test', provider: 'fake', name: 'Test', reservationUrl: 'https://example.com/',
+        supportMode: 'public_page', staleAfterMs: 100_000, reservationTypes: ['general'], checkedAt: null });
+      const settings = (vacancyAlerts: boolean) => ({ selections: [{ facilityId: 'test', types: ['general'] }],
+        openAlerts: false, vacancyAlerts, rules: [] });
+      store.saveSettings('user', settings(true), 1);
+      store.saveDevice('user', 'phone', 'target', true, 1);
+      const observation = (sequence: number, state: 'occupied' | 'available') => ({ status: 'success' as const,
+        complete: true as const, facilityId: 'test', scope: 'day', sequence,
+        slots: [{ id: 'court', state, startsAt: 1_800_000_000_000, endsAt: 1_800_003_600_000, reservationType: 'general' as const }] });
+      recordObservation(store, 'test', 'day', 1, observation(1, 'occupied'), 99, 99);
+      recordObservation(store, 'test', 'day', 2, observation(2, 'available'), 100, 100);
+      const key = { facilityId: 'test', scope: 'day', sequence: 2, slotId: 'court' };
+      materializeRecipients(store, key, 100, () => 100, () => true);
+      const claim = claimRecipientSimulation(store, key, 'user', 100, () => 100, () => true)!;
+      if (scenario === 'optout') store.saveSettings('user', settings(false), 101);
+      if (scenario === 'settings') store.saveSettings('user', settings(true), 101);
+      if (scenario === 'device') store.saveDevice('user', 'new-phone', 'new-target', true, 101);
+      const time = scenario === 'lease' ? 30_100 : 101;
+      const verify = scenario === 'missing-verifier' ? undefined : () => scenario !== 'ownership';
+      finishRecipientSimulation(store, key, 'user', claim, 'success', time, () => time, verify);
+      assert.equal(database.prepare('SELECT delivered FROM recipient_events').get()?.delivered, 0, scenario);
+      if (scenario === 'lease') {
+        const recovered = claimRecipientSimulation(store, key, 'user', time, () => time, () => true);
+        assert.ok(recovered, 'expired claim can be recovered');
+        finishRecipientSimulation(store, key, 'user', recovered, 'success', time, () => time, () => true);
+        assert.equal(database.prepare('SELECT delivered FROM recipient_events').get()?.delivered, 1);
+      }
+    } finally { database.close(); }
+  }
 });
