@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { matchesVacancy } from './rule-matcher.ts';
 import { snapshotFresh } from './snapshot-freshness.ts';
 import { trustedTime } from './trusted-clock.ts';
@@ -9,6 +9,14 @@ type EventKey = { facilityId: string; scope: string; sequence: number; slotId: s
 type Device = { installationId: string; pushTarget: string };
 // An injected fake verifier is not proof of push-target ownership in production.
 type FakeOwnership = (uid: string, device: Device) => boolean;
+type Claim = { token: string; claimedAt: number; stateHash: string };
+
+function stateHash(store: Store, uid: string): string | null {
+  const device = store.device(uid);
+  const settings = store.database.prepare('SELECT document, updated_at FROM account_settings WHERE uid = ?').get(uid);
+  if (!device || !settings) return null;
+  return createHash('sha256').update(JSON.stringify([device.installationId, device.pushTarget, settings.document, settings.updated_at])).digest('hex');
+}
 
 function eligible(store: Store, key: EventKey, uid: string, wall: number, reference?: () => number, verify?: FakeOwnership): boolean {
   const now = trustedTime(wall, reference);
@@ -61,7 +69,7 @@ export function materializeRecipients(store: Store, key: EventKey, wall: number,
 }
 
 export function claimRecipientSimulation(store: Store, key: EventKey, uid: string, wall: number,
-    reference?: () => number, verify?: FakeOwnership): { token: string; claimedAt: number } | null {
+    reference?: () => number, verify?: FakeOwnership): Claim | null {
   const token = randomUUID();
   const claimed = store.transaction(() => {
     const now = trustedTime(wall, reference);
@@ -70,24 +78,27 @@ export function claimRecipientSimulation(store: Store, key: EventKey, uid: strin
       WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND delivered = 0
       AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)`)
       .run(token, now + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, now, now);
-    return Number(updated.changes) === 1 ? now : null;
+    const hash = stateHash(store, uid);
+    return Number(updated.changes) === 1 && hash ? { token, claimedAt: now, stateHash: hash } : null;
   });
-  return claimed === null ? null : { token, claimedAt: claimed };
+  return claimed;
 }
 
 // Records only a synthetic outcome; this module accepts no sender callback or push target.
 export function finishRecipientSimulation(store: Store, key: EventKey, uid: string,
-    claim: { token: string; claimedAt: number }, outcome: 'success' | 'failure', wall: number, reference?: () => number): void {
+    claim: Claim, outcome: 'success' | 'failure', wall: number, reference?: () => number, verify?: FakeOwnership): void {
   const finished = trustedTime(wall, reference);
-  if (finished === null || finished < claim.claimedAt || finished > Number.MAX_SAFE_INTEGER - 30_000) return;
+  if (finished === null || finished < claim.claimedAt || finished > Number.MAX_SAFE_INTEGER - 30_000 ||
+      (outcome !== 'success' && outcome !== 'failure')) return;
   store.transaction(() => {
+    if (!eligible(store, key, uid, wall, () => finished, verify) || stateHash(store, uid) !== claim.stateHash) return;
     store.database.prepare(`UPDATE recipient_events SET delivered = ?, next_attempt_at = ?, lease_token = NULL, lease_until = NULL
-      WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND lease_token = ?
+      WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND lease_token = ? AND lease_until > ?
       AND EXISTS (SELECT 1 FROM observation_snapshots s WHERE s.facility_id = recipient_events.facility_id
         AND s.scope = recipient_events.scope AND s.sequence = recipient_events.sequence AND s.last_status = 'success')
       AND EXISTS (SELECT 1 FROM transition_outbox o WHERE o.facility_id = recipient_events.facility_id
         AND o.scope = recipient_events.scope AND o.sequence = recipient_events.sequence
         AND o.slot_id = recipient_events.slot_id AND o.expires_at > ?)`)
-      .run(outcome === 'success' ? 1 : 0, finished + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, claim.token, finished);
+      .run(outcome === 'success' ? 1 : 0, finished + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, claim.token, finished, finished);
   });
 }
