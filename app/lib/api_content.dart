@@ -16,6 +16,88 @@ String _time(dynamic value) {
   return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)} (한국 시간)';
 }
 
+void _validateHome(Map<String, dynamic> result, String? cursor) {
+  const invalid = ApiException('예약 정보를 확인할 수 없습니다. 다시 조회해 주세요.');
+  bool text(dynamic value) => value is String && value.trim().isNotEmpty;
+  bool instant(dynamic value) =>
+      value is int && value >= 0 && value <= 8640000000000000;
+  final facilities = result['facilities'];
+  final states = result['facilityStates'];
+  final openings = result['openings'];
+  final slots = result['slots'];
+  final next = result['nextCursor'];
+  if (facilities is! List ||
+      states is! List ||
+      openings is! List ||
+      slots is! List ||
+      (next != null &&
+          (next is! String ||
+              !RegExp(r'^\d{1,15}:[a-f0-9]{64}$').hasMatch(next) ||
+              next == cursor))) {
+    throw invalid;
+  }
+  if (next is String && cursor != null) {
+    final oldParts = cursor.split(':');
+    final newParts = next.split(':');
+    final oldTime = int.tryParse(oldParts.first);
+    final newTime = int.tryParse(newParts.first);
+    if (oldParts.length != 2 ||
+        oldTime == null ||
+        newTime == null ||
+        newTime < oldTime ||
+        (newTime == oldTime && newParts.last.compareTo(oldParts.last) <= 0)) {
+      throw invalid;
+    }
+  }
+  final ids = <String>{};
+  for (final f in facilities) {
+    if (f is! Map ||
+        !text(f['id']) ||
+        !text(f['name']) ||
+        !ids.add(f['id'] as String)) {
+      throw invalid;
+    }
+  }
+  final checks = <String, dynamic>{};
+  for (final s in states) {
+    if (s is! Map ||
+        !text(s['facilityId']) ||
+        !ids.contains(s['facilityId']) ||
+        checks.containsKey(s['facilityId']) ||
+        !['current', 'delayed', 'open_only'].contains(s['status']) ||
+        (s['checkedAt'] != null && !instant(s['checkedAt'])) ||
+        (s['status'] == 'current' && !instant(s['checkedAt']))) {
+      throw invalid;
+    }
+    checks[s['facilityId'] as String] = s;
+  }
+  for (final o in openings) {
+    if (o is! Map ||
+        !ids.contains(o['facilityId']) ||
+        !instant(o['opensAt']) ||
+        !text(o['periodStart']) ||
+        !text(o['periodEnd'])) {
+      throw invalid;
+    }
+  }
+  for (final s in slots) {
+    if (s is! Map ||
+        !text(s['id']) ||
+        !text(s['court']) ||
+        !instant(s['startsAt']) ||
+        !instant(s['endsAt']) ||
+        !instant(s['observedAt'])) {
+      throw invalid;
+    }
+    final state = checks[s['facilityId']];
+    if (state == null ||
+        state['status'] != 'current' ||
+        state['checkedAt'] != s['observedAt']) {
+      throw invalid;
+    }
+  }
+}
+
 Uri? _bookingUri(dynamic raw) {
   final uri = raw is String ? Uri.tryParse(raw) : null;
   if (uri == null ||
@@ -120,6 +202,7 @@ class _HomeDataState extends State<HomeData> {
     });
     try {
       final result = await widget.api.home(cursor);
+      _validateHome(result, cursor);
       if (!mounted) return;
       setState(() {
         if (cursor != null && data != null) {
