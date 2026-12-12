@@ -76,6 +76,15 @@ export const migrations: readonly string[] = [
     uid TEXT PRIMARY KEY NOT NULL REFERENCES devices(uid) ON DELETE CASCADE,
     secret_hash TEXT NOT NULL
   ) STRICT;`,
+  `CREATE TABLE observation_snapshots (
+    facility_id TEXT NOT NULL REFERENCES facilities(id),
+    scope TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    attempt_sequence INTEGER NOT NULL,
+    slots TEXT NOT NULL CHECK (json_valid(slots)),
+    last_status TEXT NOT NULL CHECK (last_status IN ('success', 'failed', 'incomplete')),
+    PRIMARY KEY (facility_id, scope)
+  ) STRICT;`,
 ];
 
 export function migrate(database: DatabaseSync, steps: readonly string[] = migrations): void {

@@ -5,14 +5,14 @@ export type Observation =
 
 // Completeness, identity stability and sequence assignment must be verified by the caller.
 // Preserve raw entries until validation: a Map would silently discard duplicate IDs.
-function validated(observation: Observation): Map<string, SlotState['state']> | null {
+export function validated(observation: Observation): Map<string, SlotState['state']> | null {
   if (observation.status !== 'success' || observation.complete !== true ||
-      typeof observation.facilityId !== 'string' || !observation.facilityId.trim() ||
-      typeof observation.scope !== 'string' || !observation.scope.trim() ||
-      !Number.isSafeInteger(observation.sequence) || observation.sequence < 0 || !Array.isArray(observation.slots)) return null;
+      typeof observation.facilityId !== 'string' || !observation.facilityId.trim() || observation.facilityId.length > 128 ||
+      typeof observation.scope !== 'string' || !observation.scope.trim() || observation.scope.length > 128 ||
+      !Number.isSafeInteger(observation.sequence) || observation.sequence < 0 || !Array.isArray(observation.slots) || observation.slots.length > 10000) return null;
   const slots = new Map<string, SlotState['state']>();
   for (const slot of observation.slots) {
-    if (!slot || typeof slot.id !== 'string' || !slot.id.trim() || slots.has(slot.id) ||
+    if (!slot || typeof slot.id !== 'string' || !slot.id.trim() || slot.id !== slot.id.trim() || slot.id.length > 256 || slots.has(slot.id) ||
         (slot.state !== 'occupied' && slot.state !== 'available')) return null;
     slots.set(slot.id, slot.state);
   }
