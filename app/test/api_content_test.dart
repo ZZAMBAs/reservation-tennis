@@ -93,11 +93,75 @@ class PagedApi extends ReservationApi {
   PagedApi(this.pages) : super('http://localhost');
   final List<Map<String, dynamic>> pages;
   int index = 0;
+  final cursors = <String?>[];
   @override
-  Future<Map<String, dynamic>> home([String? cursor]) async => pages[index++];
+  Future<Map<String, dynamic>> home([String? cursor]) async {
+    cursors.add(cursor);
+    return pages[index++];
+  }
 }
 
 void main() {
+  for (final scenario in ['overlap', 'bad_time', 'bad_id', 'changed']) {
+    testWidgets('cursor handling: $scenario', (tester) async {
+      Map<String, dynamic> page(dynamic checked, List slots, String? cursor) =>
+          {
+            'facilities': [
+              {'id': 'a', 'name': 'A'},
+            ],
+            'openings': [],
+            'slots': slots,
+            'facilityStates': [
+              {'facilityId': 'a', 'status': 'current', 'checkedAt': checked},
+            ],
+            'nextCursor': cursor,
+          };
+      Map<String, dynamic> slot(dynamic id, String court, int observed) => {
+        'id': id,
+        'facilityId': 'a',
+        'court': court,
+        'startsAt': 0,
+        'endsAt': 1,
+        'observedAt': observed,
+        'reservationType': 'general',
+      };
+      final api = PagedApi([
+        page(10, [slot('1', 'old', 10)], 'boundary'),
+        page(
+          scenario == 'bad_time'
+              ? 'bad'
+              : scenario == 'changed'
+              ? 11
+              : 10,
+          [slot(scenario == 'bad_id' ? null : '1', 'old', 10)],
+          null,
+        ),
+        if (scenario == 'changed')
+          page(11, [slot('2', 'before boundary', 11)], null),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: HomeData(api: api)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('더 보기'));
+      await tester.pumpAndSettle();
+      if (scenario == 'overlap') {
+        expect(find.text('A · old'), findsOneWidget);
+      } else {
+        expect(find.text('A · old'), findsNothing);
+        expect(find.text('더 보기'), findsNothing);
+        expect(find.text('다시 시도'), findsOneWidget);
+      }
+      if (scenario == 'changed') {
+        await tester.tap(find.text('다시 시도'));
+        await tester.pumpAndSettle();
+        expect(api.cursors, [null, 'boundary', null]);
+        expect(find.text('A · before boundary'), findsOneWidget);
+      }
+    });
+  }
   for (final changedStatus in [
     'delayed',
     'open_only',
@@ -110,6 +174,7 @@ void main() {
       Map<String, dynamic> slot(String facility, String court, int observed) =>
           {
             'facilityId': facility,
+            'id': '$facility-$court',
             'court': court,
             'startsAt': 0,
             'endsAt': 1,
@@ -162,12 +227,15 @@ void main() {
       await tester.ensureVisible(find.text('더 보기'));
       await tester.tap(find.text('더 보기'));
       await tester.pumpAndSettle();
+      if (changedStatus == 'new_snapshot') {
+        expect(find.text('시설 정보가 변경되었습니다. 다시 조회해 주세요.'), findsOneWidget);
+        expect(find.text('더 보기'), findsNothing);
+        expect(api.cursors, [null, 'next']);
+        return;
+      }
       expect(find.text('Facility A · old A'), findsNothing);
       expect(find.text('Facility B · old B'), findsOneWidget);
       expect(find.text('Facility B · new B'), findsOneWidget);
-      if (changedStatus == 'new_snapshot') {
-        expect(find.text('Facility A · new A'), findsOneWidget);
-      }
     });
   }
   testWidgets('open-only facility without an opening shows its official link', (

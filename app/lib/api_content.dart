@@ -128,14 +128,35 @@ class _HomeDataState extends State<HomeData> {
               if (state['status'] == 'current' && state['checkedAt'] is int)
                 state['facilityId']: state['checkedAt'],
           };
-          result['slots'] =
-              [...data!['slots'] as List, ...result['slots'] as List]
-                  .where(
-                    (slot) =>
-                        currentChecks.containsKey(slot['facilityId']) &&
-                        slot['observedAt'] == currentChecks[slot['facilityId']],
-                  )
-                  .toList();
+          final previousChecks = {
+            for (final state in data!['facilityStates'] as List)
+              if (state['status'] == 'current' && state['checkedAt'] is int)
+                state['facilityId']: state['checkedAt'],
+          };
+          if ((result['facilityStates'] as List).any(
+            (state) =>
+                state['status'] == 'current' &&
+                (state['checkedAt'] is! int ||
+                    previousChecks[state['facilityId']] != state['checkedAt']),
+          )) {
+            throw const ApiException('시설 정보가 변경되었습니다. 다시 조회해 주세요.');
+          }
+          final slots = <String, dynamic>{};
+          for (final slot in [
+            ...data!['slots'] as List,
+            ...result['slots'] as List,
+          ]) {
+            if (!currentChecks.containsKey(slot['facilityId']) ||
+                slot['observedAt'] != currentChecks[slot['facilityId']]) {
+              continue;
+            }
+            final id = slot['id'];
+            if (id is! String || id.trim().isEmpty) {
+              throw const ApiException('예약 정보를 확인할 수 없습니다. 다시 조회해 주세요.');
+            }
+            slots[id] = slot;
+          }
+          result['slots'] = slots.values.toList();
         }
         data = result;
       });
