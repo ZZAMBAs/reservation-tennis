@@ -76,7 +76,11 @@ export function createAppServer(store: Store, authenticate: Authenticate, clock 
             return send(response, 200, { active: false });
           }
           if (typeof body.activate !== 'boolean') throw new ValidationError('invalid_activation');
-          const active = store.saveDevice(uid, installationId, nonemptyText(body.pushTarget, 4096), body.activate, clock());
+          if (body.installationSecret !== undefined &&
+              (typeof body.installationSecret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(body.installationSecret))) {
+            throw new ValidationError('invalid_installation_secret');
+          }
+          const active = store.saveDevice(uid, installationId, nonemptyText(body.pushTarget, 4096), body.activate, clock(), body.installationSecret as string | undefined);
           return send(response, 200, { active });
         }
         default:

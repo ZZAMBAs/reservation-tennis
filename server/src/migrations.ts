@@ -72,6 +72,10 @@ export const migrations: readonly string[] = [
     ) STRICT;
     CREATE INDEX slots_by_facility_and_time ON slots(facility_id, starts_at, id);
   `,
+  `CREATE TABLE device_credentials (
+    uid TEXT PRIMARY KEY NOT NULL REFERENCES devices(uid) ON DELETE CASCADE,
+    secret_hash TEXT NOT NULL
+  ) STRICT;`,
   `CREATE TABLE observation_snapshots (
     facility_id TEXT NOT NULL REFERENCES facilities(id),
     scope TEXT NOT NULL,

@@ -55,6 +55,19 @@ test('user APIs isolate accounts, validate requests and never return push target
     })).json(), { active: false });
     assert.deepEqual(await (await call('/v1/me/device')).json(), { installationId: 'second' });
     assert.deepEqual(await (await call('/v1/me/device', 'other-user')).json(), { installationId: 'other' });
+    const secret = 'A'.repeat(43);
+    assert.deepEqual(await (await call('/v1/me/device', 'test-user', 'DELETE', { installationId: 'second' })).json(), { active: false });
+    assert.deepEqual(await (await call('/v1/me/device', 'test-user', 'PUT', {
+      installationId: 'second', pushTarget: 'target-second', activate: true, installationSecret: secret,
+    })).json(), { active: true });
+    assert.deepEqual(await (await call('/v1/me/device', 'other-user', 'PUT', {
+      installationId: 'second', pushTarget: 'target-second', activate: true, installationSecret: 'B'.repeat(43),
+    })).json(), { active: false });
+    assert.deepEqual(await (await call('/v1/me/device', 'other-user', 'PUT', {
+      installationId: 'second', pushTarget: 'target-second', activate: true, installationSecret: secret,
+    })).json(), { active: true });
+    assert.deepEqual(await (await call('/v1/me/device', 'test-user')).json(), { installationId: null });
+    assert.deepEqual(await (await call('/v1/me/device', 'other-user')).json(), { installationId: 'second' });
     database.close();
     assert.equal((await call('/healthz')).status, 503);
     const failure = await call('/v1/home');
