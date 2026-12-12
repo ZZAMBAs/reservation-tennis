@@ -85,6 +85,12 @@ export const migrations: readonly string[] = [
     last_status TEXT NOT NULL CHECK (last_status IN ('success', 'failed', 'incomplete')),
     PRIMARY KEY (facility_id, scope)
   ) STRICT;`,
+  `CREATE TABLE observation_attempts (
+    facility_id TEXT NOT NULL REFERENCES facilities(id),
+    scope TEXT NOT NULL,
+    last_allocated INTEGER NOT NULL CHECK(last_allocated >= 0),
+    PRIMARY KEY(facility_id, scope)
+  ) STRICT;`,
 ];
 
 export function migrate(database: DatabaseSync, steps: readonly string[] = migrations): void {
