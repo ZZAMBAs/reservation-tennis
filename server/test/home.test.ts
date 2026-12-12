@@ -35,3 +35,22 @@ test('home uses selected facilities and types, with stable 10-item pages indepen
     assert.equal(home(store, 'user', 2000).facilityStates[0].status, 'open_only');
   } finally { database.close(); }
 });
+
+test('Gwangmyeong remains open-only even for a legacy collection-enabled catalog row', () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    store.saveFacility({ id: 'gmuc-city', provider: 'gmuc', name: 'Gwangmyeong', reservationUrl: 'https://example.com/',
+      supportMode: 'public_page', reservationTypes: ['general'], staleAfterMs: 5000, checkedAt: 1000 });
+    store.saveSettings('user', { selections: [{ facilityId: 'gmuc-city', types: ['general'] }],
+      openAlerts: true, vacancyAlerts: true, rules: [] }, 1);
+    database.prepare('INSERT INTO facility_checks VALUES (?, ?, ?, ?)').run('gmuc-city', 1000, 1000, null);
+    database.prepare('INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('slot', 'gmuc-city', '8', 'general', 100_000, 200_000, 1, 1000, null, null, null);
+    const result = home(store, 'user', 2000);
+    assert.equal(result.facilities[0].supportMode, 'open_only');
+    assert.equal(result.facilityStates[0].status, 'open_only');
+    assert.deepEqual(result.slots, []);
+    assert.equal(database.prepare('SELECT support_mode FROM facilities WHERE id = ?').get('gmuc-city')?.support_mode, 'public_page');
+  } finally { database.close(); }
+});
