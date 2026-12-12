@@ -31,7 +31,8 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
     store.database.prepare(`INSERT INTO observation_snapshots VALUES (?, ?, ?, ?, ?, 'success')
       ON CONFLICT(facility_id, scope) DO UPDATE SET sequence = excluded.sequence,
         attempt_sequence = excluded.attempt_sequence, slots = excluded.slots, last_status = 'success'`)
-      .run(facilityId, scope, input.sequence, attempt, JSON.stringify(input.slots));
+      .run(facilityId, scope, input.sequence, attempt,
+        JSON.stringify([...valid].map(([id, state]) => ({ id, state }))));
     return { status: 'success', transitions };
   });
 }
