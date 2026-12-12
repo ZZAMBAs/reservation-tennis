@@ -103,6 +103,51 @@ class PagedApi extends ReservationApi {
 
 void main() {
   for (final defect in [
+    'empty_cursor',
+    'wrong_id',
+    'wrong_time',
+    'reversed',
+    'unavailable',
+  ]) {
+    testWidgets('invalid server page is rejected: $defect', (tester) async {
+      final api = FakeApi();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: HomeData(api: api)),
+        ),
+      );
+      api.loading.complete({
+        'facilities': [
+          {'id': 'a', 'name': 'A'},
+        ],
+        'facilityStates': [
+          {'facilityId': 'a', 'status': 'current', 'checkedAt': 10},
+        ],
+        'openings': [],
+        'slots': defect == 'empty_cursor'
+            ? []
+            : [
+                {
+                  'id': 'a' * 64,
+                  'facilityId': 'a',
+                  'court': 'A',
+                  'startsAt': 100,
+                  'endsAt': defect == 'reversed' ? 99 : 200,
+                  'observedAt': 10,
+                  'available': defect != 'unavailable',
+                },
+              ],
+        'nextCursor': defect == 'reversed' || defect == 'unavailable'
+            ? null
+            : '${defect == 'wrong_time' ? 101 : 100}:${defect == 'wrong_id' ? 'b' * 64 : 'a' * 64}',
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('예약 정보를 확인할 수 없습니다. 다시 조회해 주세요.'), findsOneWidget);
+      expect(find.text('더 보기'), findsNothing);
+      expect(find.text('A · A'), findsNothing);
+    });
+  }
+  for (final defect in [
     'slot_id',
     'observation',
     'state',
@@ -137,6 +182,7 @@ void main() {
                   'court': 'A',
                   'startsAt': 0,
                   'endsAt': 1,
+                  'available': true,
                   'observedAt': defect == 'observation' ? 9 : 10,
                 },
               ],
@@ -152,12 +198,26 @@ void main() {
   testWidgets('repeated cursor is rejected without another request', (
     tester,
   ) async {
-    final cursor = '123:${'a' * 64}';
+    final cursor = '0:${'a' * 64}';
     Map<String, dynamic> page() => {
-      'facilities': [],
-      'facilityStates': [],
+      'facilities': [
+        {'id': 'a', 'name': 'A'},
+      ],
+      'facilityStates': [
+        {'facilityId': 'a', 'status': 'current', 'checkedAt': 0},
+      ],
       'openings': [],
-      'slots': [],
+      'slots': [
+        {
+          'id': 'a' * 64,
+          'facilityId': 'a',
+          'court': 'A',
+          'startsAt': 0,
+          'endsAt': 1,
+          'observedAt': 0,
+          'available': true,
+        },
+      ],
       'nextCursor': cursor,
     };
     final api = PagedApi([page(), page()]);
@@ -193,14 +253,15 @@ void main() {
         'court': court,
         'startsAt': 0,
         'endsAt': 1,
+        'available': true,
         'observedAt': observed,
         'reservationType': 'general',
       };
       final api = PagedApi([
         page(
           10,
-          [slot('1', 'old', 10)],
-          '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          [slot('a' * 64, 'old', 10)],
+          '0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         ),
         page(
           scenario == 'bad_time'
@@ -208,7 +269,7 @@ void main() {
               : scenario == 'changed'
               ? 11
               : 10,
-          [slot(scenario == 'bad_id' ? null : '1', 'old', 10)],
+          [slot(scenario == 'bad_id' ? null : 'a' * 64, 'old', 10)],
           null,
         ),
         if (scenario == 'changed')
@@ -234,7 +295,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(api.cursors, [
           null,
-          '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          '0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           null,
         ]);
         expect(find.text('A · before boundary'), findsOneWidget);
@@ -253,10 +314,11 @@ void main() {
       Map<String, dynamic> slot(String facility, String court, int observed) =>
           {
             'facilityId': facility,
-            'id': '$facility-$court',
+            'id': court == 'old B' ? 'a' * 64 : '$facility-$court',
             'court': court,
             'startsAt': 0,
             'endsAt': 1,
+            'available': true,
             'observedAt': observed,
             'reservationType': 'general',
           };
@@ -275,7 +337,7 @@ void main() {
             state('a', 'current', 10),
             state('b', 'current', 20),
           ],
-          'nextCursor': '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          'nextCursor': '0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         },
         {
           'facilities': facilities,
@@ -311,7 +373,7 @@ void main() {
         expect(find.text('더 보기'), findsNothing);
         expect(api.cursors, [
           null,
-          '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          '0:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         ]);
         return;
       }
@@ -406,6 +468,7 @@ void main() {
             'court': '1',
             'startsAt': 0,
             'endsAt': 1,
+            'available': true,
             'observedAt': 0,
             'reservationType': 'general',
           },
@@ -440,6 +503,7 @@ void main() {
           'court': 'A',
           'startsAt': 0,
           'endsAt': 1,
+          'available': true,
           'observedAt': 0,
           'reservationType': 'general',
         },
@@ -490,6 +554,7 @@ void main() {
           'court': 'A',
           'startsAt': 0,
           'endsAt': 1,
+          'available': true,
           'observedAt': 0,
           'restriction': null,
           'reservationUrl': 'javascript:bad()',
@@ -533,6 +598,7 @@ void main() {
             'reservationType': 'resident',
             'startsAt': 0,
             'endsAt': 3600000,
+            'available': true,
             'observedAt': 0,
             'price': 1000,
             'restriction': '성인',
