@@ -1,15 +1,30 @@
-// An observation contains only explicitly reported slot states. Missing keys are unknown.
+type SlotState = { id: string; state: 'occupied' | 'available' };
 export type Observation =
-  | { status: 'success'; slots: ReadonlyMap<string, 'occupied' | 'available'> }
-  | { status: 'failed' };
+  | { status: 'success'; complete: true; facilityId: string; scope: string; sequence: number; slots: readonly SlotState[] }
+  | { status: 'failed' | 'incomplete' };
 
-// Callers must use stable, facility-scoped slot IDs and compare consecutive observations.
-// No result is inferred across a failed, initial, or incomplete observation.
-export function newlyAvailable(previous: Observation | null, current: Observation): string[] {
-  if (previous?.status !== 'success' || current.status !== 'success') return [];
-  const result: string[] = [];
-  for (const [id, state] of current.slots) {
-    if (state === 'available' && previous.slots.get(id) === 'occupied') result.push(id);
+// Completeness, identity stability and sequence assignment must be verified by the caller.
+// Preserve raw entries until validation: a Map would silently discard duplicate IDs.
+function validated(observation: Observation): Map<string, SlotState['state']> | null {
+  if (observation.status !== 'success' || observation.complete !== true ||
+      typeof observation.facilityId !== 'string' || !observation.facilityId.trim() ||
+      typeof observation.scope !== 'string' || !observation.scope.trim() ||
+      !Number.isSafeInteger(observation.sequence) || observation.sequence < 0 || !Array.isArray(observation.slots)) return null;
+  const slots = new Map<string, SlotState['state']>();
+  for (const slot of observation.slots) {
+    if (!slot || typeof slot.id !== 'string' || !slot.id.trim() || slots.has(slot.id) ||
+        (slot.state !== 'occupied' && slot.state !== 'available')) return null;
+    slots.set(slot.id, slot.state);
   }
-  return result;
+  return slots;
+}
+
+export function newlyAvailable(previous: Observation | null, current: Observation): string[] {
+  if (!previous || !current || previous.status !== 'success' || current.status !== 'success') return [];
+  const before = validated(previous);
+  const after = validated(current);
+  if (!before || !after || previous.facilityId !== current.facilityId || previous.scope !== current.scope ||
+      current.sequence !== previous.sequence + 1 || before.size !== after.size ||
+      [...before.keys()].some((id) => !after.has(id))) return [];
+  return [...after].filter(([id, state]) => state === 'available' && before.get(id) === 'occupied').map(([id]) => id);
 }
