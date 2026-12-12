@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openDatabase } from '../src/database.ts';
 import { recordObservation } from '../src/observation-store.ts';
-import { materializeRecipients, simulateRecipient } from '../src/recipient-simulation.ts';
+import { materializeRecipients, claimRecipientSimulation, finishRecipientSimulation } from '../src/recipient-simulation.ts';
 import { Store } from '../src/store.ts';
+
+async function simulateRecipient(store: Store, key: { facilityId: string; scope: string; sequence: number; slotId: string },
+    uid: string, clock: () => number, fake: () => Promise<void>, reference?: () => number,
+    verify?: (uid: string, device: { installationId: string; pushTarget: string }) => boolean) {
+  const claim = claimRecipientSimulation(store, key, uid, clock(), reference, verify);
+  if (!claim) return false;
+  let outcome: 'success' | 'failure' = 'success';
+  try { await fake(); } catch { outcome = 'failure'; }
+  finishRecipientSimulation(store, key, uid, claim, outcome, clock(), reference);
+  return true;
+}
 
 test('recipient simulation deduplicates accounts and revalidates state, consent, freshness, expiry and device', async () => {
   const database = openDatabase(':memory:');
@@ -76,5 +90,75 @@ test('recipient creation rolls back all accounts on database failure', () => {
     assert.throws(() => materializeRecipients(store, { facilityId: 'test', scope: 'day', sequence: 2, slotId: 'court' }, 11, () => 11, () => true), /failure/);
     assert.equal(database.prepare('SELECT count(*) AS n FROM recipient_events').get()?.n, 0);
     assert.equal(database.prepare('SELECT count(*) AS n FROM recipient_materializations').get()?.n, 0);
+  } finally { database.close(); }
+});
+
+test('a superseded event cannot revive after re-opening and temporary ownership denial can retry', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'recipient-restart-'));
+  let database = openDatabase(join(directory, 'test.sqlite'));
+  try {
+    let store = new Store(database);
+    store.saveFacility({ id: 'test', provider: 'fake', name: 'Test', reservationUrl: 'https://example.com/',
+      supportMode: 'public_page', staleAfterMs: 100_000, reservationTypes: ['general'], checkedAt: null });
+    for (const uid of ['first', 'second']) {
+      store.saveSettings(uid, { selections: [{ facilityId: 'test', types: ['general'] }], openAlerts: false, vacancyAlerts: true, rules: [] }, 1);
+      store.saveDevice(uid, uid, `target-${uid}`, true, 1);
+    }
+    const input = (sequence: number, state: 'occupied' | 'available') => ({ status: 'success' as const, complete: true as const,
+      facilityId: 'test', scope: 'day', sequence, slots: [{ id: 'court', state, startsAt: 1_800_000_000_000,
+        endsAt: 1_800_003_600_000, reservationType: 'general' as const }] });
+    const key = { facilityId: 'test', scope: 'day', sequence: 2, slotId: 'court' };
+    recordObservation(store, 'test', 'day', 1, input(1, 'occupied'), 100, 100);
+    recordObservation(store, 'test', 'day', 2, input(2, 'available'), 101, 101);
+    assert.equal(materializeRecipients(store, key, 101, () => 101, (uid) => uid === 'first'), 1);
+    assert.equal(materializeRecipients(store, key, 101, () => 101, () => true), 1);
+    const oldClaim = claimRecipientSimulation(store, key, 'first', 101, () => 101, () => true)!;
+    recordObservation(store, 'test', 'day', 3, input(3, 'occupied'), 102, 102);
+    recordObservation(store, 'test', 'day', 4, input(4, 'available'), 103, 103);
+    finishRecipientSimulation(store, key, 'first', oldClaim, 'success', 103, () => 103);
+    assert.equal(database.prepare("SELECT delivered FROM recipient_events WHERE uid = 'first' AND sequence = 2").get()?.delivered, 0);
+    database.close();
+    database = openDatabase(join(directory, 'test.sqlite'));
+    store = new Store(database);
+    for (const uid of ['first', 'second']) assert.equal(claimRecipientSimulation(store, key, uid, 103, () => 103, () => true), null);
+    const current = { ...key, sequence: 4 };
+    assert.equal(materializeRecipients(store, current, 103, () => 103, () => true), 2);
+    recordObservation(store, 'test', 'day', 5, { status: 'incomplete' }, 104, 104);
+    assert.equal(claimRecipientSimulation(store, current, 'first', 104, () => 104, () => true), null);
+    recordObservation(store, 'test', 'day', 6, input(6, 'available'), 105, 105);
+    assert.equal(claimRecipientSimulation(store, current, 'first', 105, () => 105, () => true), null);
+    recordObservation(store, 'test', 'day', 7, { status: 'failed' }, 106, 106);
+    assert.equal(claimRecipientSimulation(store, current, 'second', 106, () => 106, () => true), null);
+    recordObservation(store, 'test', 'day', 8, { ...input(8, 'available'), slots: [] }, 107, 107);
+    assert.equal(claimRecipientSimulation(store, current, 'second', 107, () => 107, () => true), null);
+  } finally {
+    if (database.isOpen) database.close();
+    for (const file of readdirSync(directory)) unlinkSync(join(directory, file));
+    rmdirSync(directory);
+  }
+});
+
+test('expired lease cannot overwrite the newer lease outcome', () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    store.saveFacility({ id: 'test', provider: 'fake', name: 'Test', reservationUrl: 'https://example.com/',
+      supportMode: 'public_page', staleAfterMs: 200_000, reservationTypes: ['general'], checkedAt: null });
+    store.saveSettings('user', { selections: [{ facilityId: 'test', types: ['general'] }], openAlerts: false, vacancyAlerts: true, rules: [] }, 1);
+    store.saveDevice('user', 'phone', 'target', true, 1);
+    const input = (sequence: number, state: 'occupied' | 'available') => ({ status: 'success' as const, complete: true as const,
+      facilityId: 'test', scope: 'day', sequence, slots: [{ id: 'court', state, startsAt: 1_800_000_000_000,
+        endsAt: 1_800_003_600_000, reservationType: 'general' as const }] });
+    recordObservation(store, 'test', 'day', 1, input(1, 'occupied'), 10, 10);
+    recordObservation(store, 'test', 'day', 2, input(2, 'available'), 11, 11);
+    const key = { facilityId: 'test', scope: 'day', sequence: 2, slotId: 'court' };
+    materializeRecipients(store, key, 11, () => 11, () => true);
+    const stale = claimRecipientSimulation(store, key, 'user', 11, () => 11, () => true)!;
+    const current = claimRecipientSimulation(store, key, 'user', 30_011, () => 30_011, () => true)!;
+    finishRecipientSimulation(store, key, 'user', current, 'failure', 30_011, () => 30_011);
+    finishRecipientSimulation(store, key, 'user', stale, 'success', 30_011, () => 30_011);
+    const row = database.prepare('SELECT delivered, next_attempt_at FROM recipient_events').get();
+    assert.equal(row?.delivered, 0);
+    assert.equal(row?.next_attempt_at, 60_011);
   } finally { database.close(); }
 });
