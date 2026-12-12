@@ -91,6 +91,18 @@ export const migrations: readonly string[] = [
     last_allocated INTEGER NOT NULL CHECK(last_allocated >= 0),
     PRIMARY KEY(facility_id, scope)
   ) STRICT;`,
+  `CREATE TABLE transition_outbox (
+    facility_id TEXT NOT NULL REFERENCES facilities(id),
+    scope TEXT NOT NULL,
+    sequence INTEGER NOT NULL,
+    slot_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL,
+    lease_until INTEGER,
+    lease_token TEXT,
+    delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0, 1)),
+    PRIMARY KEY(facility_id, scope, sequence, slot_id)
+  ) STRICT;`,
 ];
 
 export function migrate(database: DatabaseSync, steps: readonly string[] = migrations): void {
