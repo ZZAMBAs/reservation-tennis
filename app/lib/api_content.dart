@@ -86,7 +86,9 @@ void _validateHome(Map<String, dynamic> result, String? cursor) {
         !text(s['court']) ||
         !instant(s['startsAt']) ||
         !instant(s['endsAt']) ||
-        !instant(s['observedAt'])) {
+        !instant(s['observedAt']) ||
+        s['startsAt'] >= s['endsAt'] ||
+        s['available'] != true) {
       throw invalid;
     }
     final state = checks[s['facilityId']];
@@ -95,6 +97,11 @@ void _validateHome(Map<String, dynamic> result, String? cursor) {
         state['checkedAt'] != s['observedAt']) {
       throw invalid;
     }
+  }
+  if (next is String &&
+      (slots.isEmpty ||
+          '${slots.last['startsAt']}:${slots.last['id']}' != next)) {
+    throw invalid;
   }
 }
 
