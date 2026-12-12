@@ -121,6 +121,21 @@ export const migrations: readonly string[] = [
   ) STRICT;
   CREATE TRIGGER transition_metadata_immutable BEFORE UPDATE ON transition_metadata
     BEGIN SELECT RAISE(ABORT, 'immutable transition metadata'); END;`,
+  `CREATE TABLE recipient_materializations (
+    facility_id TEXT NOT NULL, scope TEXT NOT NULL, sequence INTEGER NOT NULL, slot_id TEXT NOT NULL,
+    PRIMARY KEY(facility_id, scope, sequence, slot_id),
+    FOREIGN KEY(facility_id, scope, sequence, slot_id)
+      REFERENCES transition_metadata(facility_id, scope, sequence, slot_id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE recipient_events (
+    facility_id TEXT NOT NULL, scope TEXT NOT NULL, sequence INTEGER NOT NULL, slot_id TEXT NOT NULL,
+    uid TEXT NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE,
+    delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0, 1)),
+    next_attempt_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT,
+    PRIMARY KEY(facility_id, scope, sequence, slot_id, uid),
+    FOREIGN KEY(facility_id, scope, sequence, slot_id)
+      REFERENCES transition_metadata(facility_id, scope, sequence, slot_id) ON DELETE CASCADE
+  ) STRICT;`,
 ];
 
 export function migrate(database: DatabaseSync, steps: readonly string[] = migrations): void {
