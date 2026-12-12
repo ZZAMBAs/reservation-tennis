@@ -89,7 +89,87 @@ Map<String, dynamic> homeResult(String name) => {
   'nextCursor': null,
 };
 
+class PagedApi extends ReservationApi {
+  PagedApi(this.pages) : super('http://localhost');
+  final List<Map<String, dynamic>> pages;
+  int index = 0;
+  @override
+  Future<Map<String, dynamic>> home([String? cursor]) async => pages[index++];
+}
+
 void main() {
+  for (final changedStatus in [
+    'delayed',
+    'open_only',
+    'missing',
+    'new_snapshot',
+  ]) {
+    testWidgets('pagination excludes old slots for $changedStatus', (
+      tester,
+    ) async {
+      Map<String, dynamic> slot(String facility, String court, int observed) =>
+          {
+            'facilityId': facility,
+            'court': court,
+            'startsAt': 0,
+            'endsAt': 1,
+            'observedAt': observed,
+            'reservationType': 'general',
+          };
+      Map<String, dynamic> state(String facility, String status, int checked) =>
+          {'facilityId': facility, 'status': status, 'checkedAt': checked};
+      final facilities = [
+        {'id': 'a', 'name': 'Facility A'},
+        {'id': 'b', 'name': 'Facility B'},
+      ];
+      final api = PagedApi([
+        {
+          'facilities': facilities,
+          'openings': [],
+          'slots': [slot('a', 'old A', 10), slot('b', 'old B', 20)],
+          'facilityStates': [
+            state('a', 'current', 10),
+            state('b', 'current', 20),
+          ],
+          'nextCursor': 'next',
+        },
+        {
+          'facilities': facilities,
+          'openings': [],
+          'slots': [
+            slot('b', 'new B', 20),
+            if (changedStatus == 'new_snapshot') slot('a', 'new A', 11),
+          ],
+          'facilityStates': [
+            if (changedStatus != 'missing')
+              state(
+                'a',
+                changedStatus == 'new_snapshot' ? 'current' : changedStatus,
+                changedStatus == 'new_snapshot' ? 11 : 10,
+              ),
+            state('b', 'current', 20),
+          ],
+          'nextCursor': null,
+        },
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: HomeData(api: api)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Facility A · old A'), findsOneWidget);
+      await tester.ensureVisible(find.text('더 보기'));
+      await tester.tap(find.text('더 보기'));
+      await tester.pumpAndSettle();
+      expect(find.text('Facility A · old A'), findsNothing);
+      expect(find.text('Facility B · old B'), findsOneWidget);
+      expect(find.text('Facility B · new B'), findsOneWidget);
+      if (changedStatus == 'new_snapshot') {
+        expect(find.text('Facility A · new A'), findsOneWidget);
+      }
+    });
+  }
   testWidgets('open-only facility without an opening shows its official link', (
     tester,
   ) async {

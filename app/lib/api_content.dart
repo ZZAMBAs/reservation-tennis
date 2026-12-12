@@ -123,10 +123,19 @@ class _HomeDataState extends State<HomeData> {
       if (!mounted) return;
       setState(() {
         if (cursor != null && data != null) {
-          result['slots'] = [
-            ...data!['slots'] as List,
-            ...result['slots'] as List,
-          ];
+          final currentChecks = {
+            for (final state in result['facilityStates'] as List)
+              if (state['status'] == 'current' && state['checkedAt'] is int)
+                state['facilityId']: state['checkedAt'],
+          };
+          result['slots'] =
+              [...data!['slots'] as List, ...result['slots'] as List]
+                  .where(
+                    (slot) =>
+                        currentChecks.containsKey(slot['facilityId']) &&
+                        slot['observedAt'] == currentChecks[slot['facilityId']],
+                  )
+                  .toList();
         }
         data = result;
       });
