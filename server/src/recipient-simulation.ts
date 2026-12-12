@@ -15,12 +15,12 @@ function eligible(store: Store, key: EventKey, uid: string, wall: number, refere
   if (now === null || !snapshotFresh(store, key.facilityId, key.scope, wall, () => now)) return false;
   const facility = store.facilities().find((entry) => entry.id === key.facilityId);
   if (!facility || facility.supportMode === 'open_only') return false;
-  const row = store.database.prepare(`SELECT m.*, o.expires_at, s.slots FROM transition_metadata m
+  const row = store.database.prepare(`SELECT m.*, o.expires_at, s.slots, s.sequence AS current_sequence FROM transition_metadata m
     JOIN transition_outbox o USING (facility_id, scope, sequence, slot_id)
     JOIN observation_snapshots s USING (facility_id, scope)
     WHERE m.facility_id = ? AND m.scope = ? AND m.sequence = ? AND m.slot_id = ?`)
     .get(key.facilityId, key.scope, key.sequence, key.slotId);
-  if (!row || typeof row.expires_at !== 'number' || row.expires_at <= now ||
+  if (!row || row.current_sequence !== key.sequence || typeof row.expires_at !== 'number' || row.expires_at <= now ||
       typeof row.starts_at !== 'number' || row.starts_at <= now ||
       (row.reservation_type !== 'general' && row.reservation_type !== 'resident') ||
       !facility.reservationTypes.includes(row.reservation_type)) return false;
@@ -44,9 +44,9 @@ export function materializeRecipients(store: Store, key: EventKey, wall: number,
       WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ?`)
       .get(key.facilityId, key.scope, key.sequence, key.slotId);
     if (!metadata) return 0;
-    const marker = store.database.prepare(`INSERT OR IGNORE INTO recipient_materializations VALUES (?, ?, ?, ?)`)
+    store.database.prepare(`INSERT OR IGNORE INTO recipient_materializations VALUES (?, ?, ?, ?)`)
       .run(key.facilityId, key.scope, key.sequence, key.slotId);
-    if (Number(marker.changes) === 0) return 0;
+    // Revisit denied accounts while INSERT OR IGNORE keeps existing recipients unique.
     let count = 0;
     for (const row of store.database.prepare('SELECT uid, updated_at FROM account_settings').all()) {
       const uid = row.uid as string;
@@ -60,9 +60,8 @@ export function materializeRecipients(store: Store, key: EventKey, wall: number,
   });
 }
 
-export async function simulateRecipient(store: Store, key: EventKey, uid: string, clock: () => number,
-    fakeSender: (event: EventKey & { uid: string }) => Promise<void>, reference?: () => number, verify?: FakeOwnership): Promise<boolean> {
-  const wall = clock();
+export function claimRecipientSimulation(store: Store, key: EventKey, uid: string, wall: number,
+    reference?: () => number, verify?: FakeOwnership): { token: string; claimedAt: number } | null {
   const token = randomUUID();
   const claimed = store.transaction(() => {
     const now = trustedTime(wall, reference);
@@ -73,15 +72,22 @@ export async function simulateRecipient(store: Store, key: EventKey, uid: string
       .run(token, now + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, now, now);
     return Number(updated.changes) === 1 ? now : null;
   });
-  if (claimed === null) return false;
-  let delivered = false;
-  try { await fakeSender({ ...key, uid }); delivered = true; } catch { /* Fake retry only. */ }
-  const finished = trustedTime(clock(), reference);
-  if (finished === null || finished < claimed || finished > Number.MAX_SAFE_INTEGER - 30_000) return true;
+  return claimed === null ? null : { token, claimedAt: claimed };
+}
+
+// Records only a synthetic outcome; this module accepts no sender callback or push target.
+export function finishRecipientSimulation(store: Store, key: EventKey, uid: string,
+    claim: { token: string; claimedAt: number }, outcome: 'success' | 'failure', wall: number, reference?: () => number): void {
+  const finished = trustedTime(wall, reference);
+  if (finished === null || finished < claim.claimedAt || finished > Number.MAX_SAFE_INTEGER - 30_000) return;
   store.transaction(() => {
     store.database.prepare(`UPDATE recipient_events SET delivered = ?, next_attempt_at = ?, lease_token = NULL, lease_until = NULL
-      WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND lease_token = ?`)
-      .run(delivered ? 1 : 0, finished + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, token);
+      WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND lease_token = ?
+      AND EXISTS (SELECT 1 FROM observation_snapshots s WHERE s.facility_id = recipient_events.facility_id
+        AND s.scope = recipient_events.scope AND s.sequence = recipient_events.sequence AND s.last_status = 'success')
+      AND EXISTS (SELECT 1 FROM transition_outbox o WHERE o.facility_id = recipient_events.facility_id
+        AND o.scope = recipient_events.scope AND o.sequence = recipient_events.sequence
+        AND o.slot_id = recipient_events.slot_id AND o.expires_at > ?)`)
+      .run(outcome === 'success' ? 1 : 0, finished + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, claim.token, finished);
   });
-  return true;
 }
