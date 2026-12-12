@@ -1,8 +1,17 @@
 import type { Settings } from './settings.ts';
+import { validateSettings } from './settings.ts';
 import type { SlotState } from './observations.ts';
 
 // Pure matching only; this does not create events or send notifications.
 export function matchesVacancy(settings: Settings, facilityId: string, slot: SlotState): boolean {
+  // Stored documents may predate validation or be corrupted; reject the entire document.
+  try {
+    if (!settings || !Array.isArray(settings.selections) || settings.selections.length > 50) return false;
+    const facilities = settings.selections.map((selection) => ({ id: selection?.facilityId, provider: 'internal',
+      name: 'internal', reservationUrl: 'https://example.invalid/', supportMode: 'open_only' as const,
+      reservationTypes: ['general', 'resident'] as ('general' | 'resident')[], checkedAt: null }));
+    settings = validateSettings(settings, facilities);
+  } catch { return false; }
   if (!settings.vacancyAlerts || slot.state !== 'available' ||
       !Number.isSafeInteger(slot.startsAt) || !Number.isSafeInteger(slot.endsAt) ||
       slot.startsAt! < 0 || slot.endsAt! <= slot.startsAt! || slot.endsAt! > 253402268399999 ||

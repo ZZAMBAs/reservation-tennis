@@ -23,3 +23,24 @@ test('Korea-time weekday, inclusive dates and entire time interval match with OR
   assert.equal(matchesVacancy({ ...settings, rules: [] }, 'test', slot), true);
   assert.equal(matchesVacancy(settings, 'test', { ...slot, state: 'occupied' }), false);
 });
+
+test('malformed persisted settings fail closed before evaluating rules', () => {
+  const slot: SlotState = { id: 'court', state: 'available', reservationType: 'general',
+    startsAt: Date.parse('2026-12-05T01:00:00Z'), endsAt: Date.parse('2026-12-05T03:00:00Z') };
+  const base: Settings = { selections: [{ facilityId: 'test', types: ['general'] }],
+    openAlerts: false, vacancyAlerts: true, rules: [] };
+  for (const rule of [
+    { facilityId: 'test', fromTime: 'bogus', toTime: '12:00' },
+    { facilityId: 'test', fromTime: '09:00' },
+    { facilityId: 'test', fromDate: '2026-02-30', toDate: '2026-12-05' },
+    { facilityId: 'test', fromDate: '2026-12-06', toDate: '2026-12-05' },
+    { facilityId: 'test', weekdays: [0, 8] },
+    { facilityId: 'test', weekdays: ['6'] },
+    { facilityId: 'test', toTime: '12:00' },
+  ]) {
+    assert.equal(matchesVacancy({ ...base, rules: [rule] } as unknown as Settings, 'test', slot), false);
+  }
+  assert.equal(matchesVacancy({ ...base, selections: [{ facilityId: 'test', types: ['invalid'] }] } as unknown as Settings, 'test', slot), false);
+  assert.equal(matchesVacancy({ ...base, vacancyAlerts: 'true' } as unknown as Settings, 'test', slot), false);
+  assert.equal(matchesVacancy({ ...base, rules: null } as unknown as Settings, 'test', slot), false);
+});
