@@ -13,9 +13,11 @@ type Claim = { token: string; claimedAt: number; stateHash: string };
 
 function stateHash(store: Store, uid: string): string | null {
   const device = store.device(uid);
-  const settings = store.database.prepare('SELECT document, updated_at FROM account_settings WHERE uid = ?').get(uid);
+  const settings = store.database.prepare(`SELECT s.document, s.updated_at, r.settings_epoch, r.device_revision
+    FROM account_settings s JOIN account_revisions r ON r.uid = s.uid WHERE s.uid = ?`).get(uid);
   if (!device || !settings) return null;
-  return createHash('sha256').update(JSON.stringify([device.installationId, device.pushTarget, settings.document, settings.updated_at])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([device.installationId, device.pushTarget,
+    settings.document, settings.updated_at, settings.settings_epoch, settings.device_revision])).digest('hex');
 }
 
 function eligible(store: Store, key: EventKey, uid: string, wall: number, reference?: () => number, verify?: FakeOwnership): boolean {
@@ -48,21 +50,23 @@ export function materializeRecipients(store: Store, key: EventKey, wall: number,
   return store.transaction(() => {
     const now = trustedTime(wall, reference);
     if (now === null || !verify || !snapshotFresh(store, key.facilityId, key.scope, wall, () => now)) return 0;
-    const metadata = store.database.prepare(`SELECT observed_at FROM transition_metadata
+    const metadata = store.database.prepare(`SELECT observed_at, settings_epoch FROM transition_metadata
       WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ?`)
       .get(key.facilityId, key.scope, key.sequence, key.slotId);
-    if (!metadata) return 0;
+    if (!metadata || typeof metadata.settings_epoch !== 'number') return 0;
     store.database.prepare(`INSERT OR IGNORE INTO recipient_materializations VALUES (?, ?, ?, ?)`)
       .run(key.facilityId, key.scope, key.sequence, key.slotId);
     // Revisit denied accounts while INSERT OR IGNORE keeps existing recipients unique.
     let count = 0;
-    for (const row of store.database.prepare('SELECT uid, updated_at FROM account_settings').all()) {
+    for (const row of store.database.prepare(`SELECT s.uid, s.updated_at, r.settings_epoch FROM account_settings s
+      JOIN account_revisions r ON r.uid = s.uid`).all()) {
       const uid = row.uid as string;
       if (typeof row.updated_at !== 'number' || row.updated_at > (metadata.observed_at as number) ||
+          typeof row.settings_epoch !== 'number' || row.settings_epoch > metadata.settings_epoch ||
           !eligible(store, key, uid, wall, () => now, verify)) continue;
       count += Number(store.database.prepare(`INSERT OR IGNORE INTO recipient_events
-        (facility_id, scope, sequence, slot_id, uid, next_attempt_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(key.facilityId, key.scope, key.sequence, key.slotId, uid, now).changes);
+        (facility_id, scope, sequence, slot_id, uid, next_attempt_at, settings_revision) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(key.facilityId, key.scope, key.sequence, key.slotId, uid, now, row.settings_epoch).changes);
     }
     return count;
   });
@@ -76,8 +80,9 @@ export function claimRecipientSimulation(store: Store, key: EventKey, uid: strin
     if (now === null || now > Number.MAX_SAFE_INTEGER - 30_000 || !eligible(store, key, uid, wall, () => now, verify)) return null;
     const updated = store.database.prepare(`UPDATE recipient_events SET lease_token = ?, lease_until = ?
       WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND delivered = 0
-      AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)`)
-      .run(token, now + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, now, now);
+      AND next_attempt_at <= ? AND (lease_until IS NULL OR lease_until <= ?)
+      AND settings_revision = (SELECT settings_epoch FROM account_revisions WHERE uid = ?)`)
+      .run(token, now + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, now, now, uid);
     const hash = stateHash(store, uid);
     return Number(updated.changes) === 1 && hash ? { token, claimedAt: now, stateHash: hash } : null;
   });
@@ -94,11 +99,12 @@ export function finishRecipientSimulation(store: Store, key: EventKey, uid: stri
     if (!eligible(store, key, uid, wall, () => finished, verify) || stateHash(store, uid) !== claim.stateHash) return;
     store.database.prepare(`UPDATE recipient_events SET delivered = ?, next_attempt_at = ?, lease_token = NULL, lease_until = NULL
       WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND uid = ? AND lease_token = ? AND lease_until > ?
+      AND settings_revision = (SELECT settings_epoch FROM account_revisions WHERE uid = ?)
       AND EXISTS (SELECT 1 FROM observation_snapshots s WHERE s.facility_id = recipient_events.facility_id
         AND s.scope = recipient_events.scope AND s.sequence = recipient_events.sequence AND s.last_status = 'success')
       AND EXISTS (SELECT 1 FROM transition_outbox o WHERE o.facility_id = recipient_events.facility_id
         AND o.scope = recipient_events.scope AND o.sequence = recipient_events.sequence
         AND o.slot_id = recipient_events.slot_id AND o.expires_at > ?)`)
-      .run(outcome === 'success' ? 1 : 0, finished + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, claim.token, finished, finished);
+      .run(outcome === 'success' ? 1 : 0, finished + 30_000, key.facilityId, key.scope, key.sequence, key.slotId, uid, claim.token, finished, uid, finished);
   });
 }

@@ -121,7 +121,39 @@ export const migrations: readonly string[] = [
   ) STRICT;
   CREATE TRIGGER transition_metadata_immutable BEFORE UPDATE ON transition_metadata
     BEGIN SELECT RAISE(ABORT, 'immutable transition metadata'); END;`,
-  `CREATE TABLE recipient_materializations (
+  `CREATE TABLE settings_change_clock (id INTEGER PRIMARY KEY CHECK(id = 1), value INTEGER NOT NULL CHECK(value >= 0)) STRICT;
+  INSERT INTO settings_change_clock VALUES (1, 0);
+  CREATE TABLE account_revisions (
+    uid TEXT PRIMARY KEY NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE,
+    settings_epoch INTEGER NOT NULL DEFAULT 0, device_revision INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  INSERT INTO account_revisions(uid) SELECT uid FROM accounts;
+  CREATE TRIGGER revision_account_insert AFTER INSERT ON accounts BEGIN
+    INSERT INTO account_revisions(uid) VALUES (NEW.uid);
+  END;
+  CREATE TRIGGER revision_settings_insert AFTER INSERT ON account_settings BEGIN
+    UPDATE settings_change_clock SET value = value + 1 WHERE id = 1;
+    UPDATE account_revisions SET settings_epoch = (SELECT value FROM settings_change_clock WHERE id = 1) WHERE uid = NEW.uid;
+  END;
+  CREATE TRIGGER revision_settings_update AFTER UPDATE ON account_settings BEGIN
+    UPDATE settings_change_clock SET value = value + 1 WHERE id = 1;
+    UPDATE account_revisions SET settings_epoch = (SELECT value FROM settings_change_clock WHERE id = 1) WHERE uid = NEW.uid;
+  END;
+  CREATE TRIGGER revision_settings_delete AFTER DELETE ON account_settings BEGIN
+    UPDATE settings_change_clock SET value = value + 1 WHERE id = 1;
+    UPDATE account_revisions SET settings_epoch = (SELECT value FROM settings_change_clock WHERE id = 1) WHERE uid = OLD.uid;
+  END;
+  CREATE TRIGGER revision_device_insert AFTER INSERT ON devices BEGIN
+    UPDATE account_revisions SET device_revision = device_revision + 1 WHERE uid = NEW.uid;
+  END;
+  CREATE TRIGGER revision_device_update AFTER UPDATE ON devices BEGIN
+    UPDATE account_revisions SET device_revision = device_revision + 1 WHERE uid = NEW.uid;
+  END;
+  CREATE TRIGGER revision_device_delete AFTER DELETE ON devices BEGIN
+    UPDATE account_revisions SET device_revision = device_revision + 1 WHERE uid = OLD.uid;
+  END;
+  ALTER TABLE transition_metadata ADD COLUMN settings_epoch INTEGER;
+  CREATE TABLE recipient_materializations (
     facility_id TEXT NOT NULL, scope TEXT NOT NULL, sequence INTEGER NOT NULL, slot_id TEXT NOT NULL,
     PRIMARY KEY(facility_id, scope, sequence, slot_id),
     FOREIGN KEY(facility_id, scope, sequence, slot_id)
@@ -131,7 +163,7 @@ export const migrations: readonly string[] = [
     facility_id TEXT NOT NULL, scope TEXT NOT NULL, sequence INTEGER NOT NULL, slot_id TEXT NOT NULL,
     uid TEXT NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE,
     delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0, 1)),
-    next_attempt_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT,
+    next_attempt_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, settings_revision INTEGER NOT NULL,
     PRIMARY KEY(facility_id, scope, sequence, slot_id, uid),
     FOREIGN KEY(facility_id, scope, sequence, slot_id)
       REFERENCES transition_metadata(facility_id, scope, sequence, slot_id) ON DELETE CASCADE
