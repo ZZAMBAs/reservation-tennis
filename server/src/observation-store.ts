@@ -32,7 +32,7 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
       ON CONFLICT(facility_id, scope) DO UPDATE SET sequence = excluded.sequence,
         attempt_sequence = excluded.attempt_sequence, slots = excluded.slots, last_status = 'success'`)
       .run(facilityId, scope, input.sequence, attempt,
-        JSON.stringify([...valid].map(([id, state]) => ({ id, state }))));
+        JSON.stringify([...valid.values()]));
     const enqueue = store.database.prepare('INSERT OR IGNORE INTO transition_outbox (facility_id, scope, sequence, slot_id, expires_at, next_attempt_at) VALUES (?, ?, ?, ?, ?, ?)');
     for (const id of transitions) enqueue.run(facilityId, scope, attempt, id, now + 300_000, now);
     return { status: 'success', transitions };
