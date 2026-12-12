@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { defaultSettings, validateSettings } from './settings.ts';
 import type { Facility, ReservationType, Settings } from './settings.ts';
 
@@ -97,24 +98,28 @@ export class Store {
     return row && { installationId: row.installation_id as string, pushTarget: row.push_target as string };
   }
 
-  saveDevice(uid: string, installationId: string, pushTarget: string, activate: boolean, now: number): boolean {
+  saveDevice(uid: string, installationId: string, pushTarget: string, activate: boolean, now: number, secret?: string): boolean {
     return this.transaction(() => {
-      if (!activate) {
-        if (this.device(uid)?.installationId !== installationId) return false;
-        const collision = this.database.prepare(`SELECT 1 FROM devices
-          WHERE uid <> ? AND (installation_id = ? OR push_target = ?)`).get(uid, installationId, pushTarget);
-        if (collision) return false;
-      }
+      const own = this.device(uid);
+      if (!activate && own?.installationId !== installationId) return false;
+      const hash = secret ? createHash('sha256').update(secret).digest('hex') : undefined;
+      const collisions = this.database.prepare(`SELECT d.uid, d.installation_id, c.secret_hash FROM devices d
+        LEFT JOIN device_credentials c ON c.uid = d.uid
+        WHERE d.uid <> ? AND (d.installation_id = ? OR d.push_target = ?)`).all(uid, installationId, pushTarget);
+      const matches = (stored: unknown) => typeof stored === 'string' && hash !== undefined &&
+        timingSafeEqual(Buffer.from(stored, 'hex'), Buffer.from(hash, 'hex'));
+      if (collisions.some((row) => !activate || row.installation_id !== installationId || !matches(row.secret_hash))) return false;
+      const ownCredential = this.database.prepare('SELECT secret_hash FROM device_credentials WHERE uid = ?').get(uid);
+      if (own?.installationId === installationId && ownCredential && !matches(ownCredential.secret_hash)) return false;
+      if (own?.installationId === installationId && !ownCredential && hash) return false;
+      if (own?.installationId !== installationId) this.database.prepare('DELETE FROM device_credentials WHERE uid = ?').run(uid);
       this.ensureAccount(uid, now);
-      // Explicit activation may transfer this installation from a previously signed-in account.
-      if (activate) {
-        this.database.prepare('DELETE FROM devices WHERE uid <> ? AND (installation_id = ? OR push_target = ?)')
-          .run(uid, installationId, pushTarget);
-      }
+      for (const row of collisions) this.database.prepare('DELETE FROM devices WHERE uid = ?').run(row.uid as string);
       this.database.prepare(`INSERT INTO devices VALUES (?, ?, ?, ?)
         ON CONFLICT(uid) DO UPDATE SET installation_id = excluded.installation_id,
           push_target = excluded.push_target, updated_at = excluded.updated_at`)
         .run(uid, installationId, pushTarget, now);
+      if (hash) this.database.prepare('INSERT OR REPLACE INTO device_credentials VALUES (?, ?)').run(uid, hash);
       return true;
     });
   }
