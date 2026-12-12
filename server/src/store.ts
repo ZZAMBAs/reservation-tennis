@@ -106,7 +106,7 @@ export class Store {
       const collisions = this.database.prepare(`SELECT d.uid, d.installation_id, c.secret_hash FROM devices d
         LEFT JOIN device_credentials c ON c.uid = d.uid
         WHERE d.uid <> ? AND (d.installation_id = ? OR d.push_target = ?)`).all(uid, installationId, pushTarget);
-      const matches = (stored: unknown) => typeof stored === 'string' && hash !== undefined &&
+      const matches = (stored: unknown) => typeof stored === 'string' && /^[0-9a-f]{64}$/.test(stored) && hash !== undefined &&
         timingSafeEqual(Buffer.from(stored, 'hex'), Buffer.from(hash, 'hex'));
       if (collisions.some((row) => !activate || row.installation_id !== installationId || !matches(row.secret_hash))) return false;
       const ownCredential = this.database.prepare('SELECT secret_hash FROM device_credentials WHERE uid = ?').get(uid);

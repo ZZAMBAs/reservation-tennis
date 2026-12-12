@@ -6,6 +6,23 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openDatabase } from '../src/database.ts';
 import { migrate, migrations } from '../src/migrations.ts';
+import { Store } from '../src/store.ts';
+
+test('legacy device survives upgrade and requires owner release before transfer', () => {
+  const database = new DatabaseSync(':memory:');
+  try {
+    database.exec('PRAGMA foreign_keys = ON');
+    migrate(database, migrations.slice(0, -1));
+    database.prepare('INSERT INTO accounts VALUES (?, ?)').run('owner', 1);
+    database.prepare('INSERT INTO devices VALUES (?, ?, ?, ?)').run('owner', 'legacy', 'target', 1);
+    migrate(database);
+    const store = new Store(database);
+    assert.equal(store.saveDevice('other', 'legacy', 'target', true, 2, 'A'.repeat(43)), false);
+    assert.equal(store.device('owner')?.installationId, 'legacy');
+    store.removeDevice('owner', 'legacy');
+    assert.equal(store.saveDevice('other', 'legacy', 'target', true, 3, 'A'.repeat(43)), true);
+  } finally { database.close(); }
+});
 
 test('new databases and existing version-zero databases migrate without losing data', () => {
   const directory = mkdtempSync(join(tmpdir(), 'tennis-migrations-'));
