@@ -4,7 +4,8 @@ import type { Store } from './store.ts';
 type Transition = { facilityId: string; scope: string; sequence: number; slotId: string };
 
 // Offline simulation only: this is not a notification delivery interface.
-export async function simulateOutbox(store: Store, now: number, fakeSender: (event: Transition) => Promise<void>) {
+export async function simulateOutbox(store: Store, clock: () => number, fakeSender: (event: Transition) => Promise<void>) {
+  const now = clock();
   if (!Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - 30_000) throw new Error('invalid_time');
   const token = randomUUID();
   const event = store.transaction(() => {
@@ -21,10 +22,12 @@ export async function simulateOutbox(store: Store, now: number, fakeSender: (eve
   if (!event) return false;
   let delivered = false;
   try { await fakeSender(event); delivered = true; } catch { /* Retry while valid. */ }
+  const completedAt = clock();
+  if (!Number.isSafeInteger(completedAt) || completedAt < now || completedAt > Number.MAX_SAFE_INTEGER - 30_000) throw new Error('invalid_time');
   store.transaction(() => {
     store.database.prepare(`UPDATE transition_outbox SET delivered = ?, next_attempt_at = ?, lease_until = NULL, lease_token = NULL
       WHERE facility_id = ? AND scope = ? AND sequence = ? AND slot_id = ? AND lease_token = ?`)
-      .run(delivered ? 1 : 0, now + 30_000, event.facilityId, event.scope, event.sequence, event.slotId, token);
+      .run(delivered ? 1 : 0, completedAt + 30_000, event.facilityId, event.scope, event.sequence, event.slotId, token);
   });
   return true;
 }
