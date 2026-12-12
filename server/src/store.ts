@@ -28,7 +28,9 @@ export class Store {
   facilities(): Facility[] {
     return this.database.prepare('SELECT * FROM facilities ORDER BY name, id').all().map((row) => ({
       id: row.id as string, provider: row.provider as string, name: row.name as string,
-      reservationUrl: row.reservation_url as string, supportMode: row.support_mode as Facility['supportMode'],
+      reservationUrl: row.reservation_url as string,
+      // Existing catalog rows may predate the verified support policy; do not rewrite them.
+      supportMode: row.provider === 'gmuc' || row.id === 'gmuc-city' ? 'open_only' : row.support_mode as Facility['supportMode'],
       reservationTypes: JSON.parse(row.reservation_types as string), checkedAt: row.checked_at as number | null,
       staleAfterMs: row.stale_after_ms as number | null,
     }));
