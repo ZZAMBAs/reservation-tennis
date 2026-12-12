@@ -29,10 +29,32 @@ test('new activation replaces the old device and old refresh or logout cannot ta
     assert.equal(store.device('user')?.installationId, 'new');
     assert.equal(store.saveDevice('user', 'new', 'target-new-refreshed', false, 4), true);
     assert.equal(store.device('user')?.pushTarget, 'target-new-refreshed');
-    assert.equal(store.saveDevice('other', 'new', 'target-new-refreshed', true, 5), true);
-    assert.equal(store.device('user'), undefined);
+    assert.equal(store.saveDevice('other', 'new', 'target-new-refreshed', true, 5), false);
+    assert.equal(store.saveDevice('user', 'new', 'target-new-refreshed', true, 5, 'A'.repeat(43)), false);
+    assert.equal(store.device('user')?.installationId, 'new');
     store.removeDevice('user', 'new');
+    assert.equal(store.saveDevice('other', 'new', 'target-new-refreshed', true, 6), true);
     assert.equal(store.device('other')?.installationId, 'new');
+  } finally { database.close(); }
+});
+
+test('installation proof permits account switch but collisions and incorrect proofs cannot steal devices', () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    const secret = 'A'.repeat(43);
+    const wrong = 'B'.repeat(43);
+    assert.equal(store.saveDevice('first', 'phone', 'target', true, 1, secret), true);
+    assert.equal(store.saveDevice('other', 'phone', 'target', true, 2), false);
+    assert.equal(store.saveDevice('other', 'phone', 'target', true, 3, wrong), false);
+    assert.equal(store.saveDevice('other', 'other-phone', 'target', true, 4, secret), false);
+    assert.equal(store.saveDevice('first', 'phone', 'changed', false, 5, wrong), false);
+    assert.equal(store.device('first')?.pushTarget, 'target');
+    assert.equal(store.saveDevice('other', 'phone', 'new-target', true, 6, secret), true);
+    assert.equal(store.device('first'), undefined);
+    assert.equal(store.device('other')?.pushTarget, 'new-target');
+    assert.notEqual(database.prepare('SELECT secret_hash FROM device_credentials WHERE uid = ?').get('other')?.secret_hash, secret);
+    assert.equal(store.saveDevice('first', 'phone', 'target', true, 7, wrong), false);
   } finally { database.close(); }
 });
 
