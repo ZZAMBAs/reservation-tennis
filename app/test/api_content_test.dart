@@ -84,7 +84,7 @@ Map<String, dynamic> homeResult(String name) => {
   'openings': [],
   'slots': [],
   'facilityStates': [
-    {'facilityId': 'court', 'status': 'current', 'checkedAt': null},
+    {'facilityId': 'court', 'status': 'current', 'checkedAt': 0},
   ],
   'nextCursor': null,
 };
@@ -102,6 +102,77 @@ class PagedApi extends ReservationApi {
 }
 
 void main() {
+  for (final defect in [
+    'slot_id',
+    'observation',
+    'state',
+    'cursor',
+    'collection',
+  ]) {
+    testWidgets('malformed first page fails safely: $defect', (tester) async {
+      final api = FakeApi();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: HomeData(api: api)),
+        ),
+      );
+      api.loading.complete({
+        'facilities': [
+          {'id': 'a', 'name': 'A'},
+        ],
+        'facilityStates': [
+          {
+            'facilityId': 'a',
+            'status': 'current',
+            'checkedAt': defect == 'state' ? null : 10,
+          },
+        ],
+        'openings': [],
+        'slots': defect == 'collection'
+            ? 'invalid'
+            : [
+                {
+                  'id': defect == 'slot_id' ? null : 'slot',
+                  'facilityId': 'a',
+                  'court': 'A',
+                  'startsAt': 0,
+                  'endsAt': 1,
+                  'observedAt': defect == 'observation' ? 9 : 10,
+                },
+              ],
+        'nextCursor': defect == 'cursor' ? 'invalid' : null,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('예약 정보를 확인할 수 없습니다. 다시 조회해 주세요.'), findsOneWidget);
+      expect(find.text('A · A'), findsNothing);
+      expect(find.text('더 보기'), findsNothing);
+      expect(find.text('다시 시도'), findsOneWidget);
+    });
+  }
+  testWidgets('repeated cursor is rejected without another request', (
+    tester,
+  ) async {
+    final cursor = '123:${'a' * 64}';
+    Map<String, dynamic> page() => {
+      'facilities': [],
+      'facilityStates': [],
+      'openings': [],
+      'slots': [],
+      'nextCursor': cursor,
+    };
+    final api = PagedApi([page(), page()]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: HomeData(api: api)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('더 보기'));
+    await tester.pumpAndSettle();
+    expect(find.text('예약 정보를 확인할 수 없습니다. 다시 조회해 주세요.'), findsOneWidget);
+    expect(find.text('더 보기'), findsNothing);
+    expect(api.cursors, [null, cursor]);
+  });
   for (final scenario in ['overlap', 'bad_time', 'bad_id', 'changed']) {
     testWidgets('cursor handling: $scenario', (tester) async {
       Map<String, dynamic> page(dynamic checked, List slots, String? cursor) =>
@@ -126,7 +197,11 @@ void main() {
         'reservationType': 'general',
       };
       final api = PagedApi([
-        page(10, [slot('1', 'old', 10)], 'boundary'),
+        page(
+          10,
+          [slot('1', 'old', 10)],
+          '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        ),
         page(
           scenario == 'bad_time'
               ? 'bad'
@@ -157,7 +232,11 @@ void main() {
       if (scenario == 'changed') {
         await tester.tap(find.text('다시 시도'));
         await tester.pumpAndSettle();
-        expect(api.cursors, [null, 'boundary', null]);
+        expect(api.cursors, [
+          null,
+          '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          null,
+        ]);
         expect(find.text('A · before boundary'), findsOneWidget);
       }
     });
@@ -196,7 +275,7 @@ void main() {
             state('a', 'current', 10),
             state('b', 'current', 20),
           ],
-          'nextCursor': 'next',
+          'nextCursor': '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         },
         {
           'facilities': facilities,
@@ -230,7 +309,10 @@ void main() {
       if (changedStatus == 'new_snapshot') {
         expect(find.text('시설 정보가 변경되었습니다. 다시 조회해 주세요.'), findsOneWidget);
         expect(find.text('더 보기'), findsNothing);
-        expect(api.cursors, [null, 'next']);
+        expect(api.cursors, [
+          null,
+          '123:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        ]);
         return;
       }
       expect(find.text('Facility A · old A'), findsNothing);
@@ -320,6 +402,7 @@ void main() {
         'slots': [
           {
             'facilityId': 'c',
+            'id': 'c-1',
             'court': '1',
             'startsAt': 0,
             'endsAt': 1,
@@ -327,7 +410,9 @@ void main() {
             'reservationType': 'general',
           },
         ],
-        'facilityStates': [],
+        'facilityStates': [
+          {'facilityId': 'c', 'status': 'current', 'checkedAt': 0},
+        ],
         'nextCursor': null,
       });
       await tester.pumpAndSettle();
@@ -351,6 +436,7 @@ void main() {
       result['slots'] = [
         {
           'facilityId': 'court',
+          'id': 'court-a',
           'court': 'A',
           'startsAt': 0,
           'endsAt': 1,
@@ -400,6 +486,7 @@ void main() {
       'slots': [
         {
           'facilityId': 'court',
+          'id': 'court-a',
           'court': 'A',
           'startsAt': 0,
           'endsAt': 1,
@@ -408,7 +495,9 @@ void main() {
           'reservationUrl': 'javascript:bad()',
         },
       ],
-      'facilityStates': [],
+      'facilityStates': [
+        {'facilityId': 'court', 'status': 'current', 'checkedAt': 0},
+      ],
       'nextCursor': null,
     });
     await tester.pumpAndSettle();
@@ -439,6 +528,7 @@ void main() {
         'slots': [
           {
             'facilityId': 'court',
+            'id': 'court-a',
             'court': 'A',
             'reservationType': 'resident',
             'startsAt': 0,
