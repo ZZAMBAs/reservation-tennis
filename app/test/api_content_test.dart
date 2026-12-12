@@ -90,6 +90,112 @@ Map<String, dynamic> homeResult(String name) => {
 };
 
 void main() {
+  testWidgets('open-only facility without an opening shows its official link', (
+    tester,
+  ) async {
+    final api = FakeApi();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: HomeData(api: api)),
+      ),
+    );
+    api.loading.complete({
+      'facilities': [
+        {
+          'id': 'a',
+          'name': '시설 A',
+          'supportMode': 'open_only',
+          'reservationUrl': 'https://example.test/a',
+        },
+        {
+          'id': 'b',
+          'name': '시설 B',
+          'supportMode': 'open_only',
+          'reservationUrl': 'javascript:bad()',
+        },
+      ],
+      'openings': [],
+      'slots': [],
+      'facilityStates': [],
+      'nextCursor': null,
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('시설 A'), findsOneWidget);
+    expect(find.text('시설 B'), findsOneWidget);
+    expect(find.text('오픈 일정 미확인'), findsNWidgets(2));
+    expect(
+      find.byKey(const ValueKey('booking:https://example.test/a')),
+      findsOneWidget,
+    );
+    expect(find.text('공식 예약 페이지'), findsOneWidget);
+  });
+
+  testWidgets(
+    'missing open-only schedule remains visible alongside other data',
+    (tester) async {
+      final api = FakeApi();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: HomeData(api: api)),
+        ),
+      );
+      api.loading.complete({
+        'facilities': [
+          {
+            'id': 'a',
+            'name': '시설 A',
+            'supportMode': 'open_only',
+            'reservationUrl': 'https://example.test/a',
+          },
+          {
+            'id': 'b',
+            'name': '시설 B',
+            'supportMode': 'open_only',
+            'reservationUrl': 'https://example.test/b',
+          },
+          {
+            'id': 'c',
+            'name': '시설 C',
+            'supportMode': 'official_api',
+            'reservationUrl': 'https://example.test/c',
+          },
+        ],
+        'openings': [
+          {
+            'facilityId': 'b',
+            'reservationType': 'general',
+            'opensAt': 0,
+            'periodStart': '2026-01-01',
+            'periodEnd': '2026-01-31',
+          },
+        ],
+        'slots': [
+          {
+            'facilityId': 'c',
+            'court': '1',
+            'startsAt': 0,
+            'endsAt': 1,
+            'observedAt': 0,
+            'reservationType': 'general',
+          },
+        ],
+        'facilityStates': [],
+        'nextCursor': null,
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('시설 A'), findsOneWidget);
+      expect(find.text('오픈 일정 미확인'), findsOneWidget);
+      expect(find.text('시설 B · 일반'), findsOneWidget);
+      expect(find.text('시설 C · 1'), findsOneWidget);
+      for (final id in ['a', 'b', 'c']) {
+        expect(
+          find.byKey(ValueKey('booking:https://example.test/$id')),
+          findsOneWidget,
+        );
+      }
+    },
+  );
+
   testWidgets(
     'failed refresh hides previous slots and normal facility status',
     (tester) async {

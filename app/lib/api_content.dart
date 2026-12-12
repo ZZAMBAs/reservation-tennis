@@ -153,6 +153,12 @@ class _HomeDataState extends State<HomeData> {
       for (final f in (current?['facilities'] as List? ?? []))
         f['id']: f['reservationUrl'],
     };
+    final openings = current?['openings'] as List? ?? [];
+    final missingOpenings = (current?['facilities'] as List? ?? []).where(
+      (f) =>
+          f['supportMode'] == 'open_only' &&
+          !openings.any((o) => o['facilityId'] == f['id']),
+    );
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -167,9 +173,9 @@ class _HomeDataState extends State<HomeData> {
             ),
           ),
         if (current != null) ...[
-          if ((current['openings'] as List).isEmpty)
+          if (openings.isEmpty && missingOpenings.isEmpty)
             const ListTile(title: Text('확인된 일정이 없습니다.')),
-          for (final o in current['openings'] as List)
+          for (final o in openings)
             ListTile(
               title: Text(
                 '${names[o['facilityId']] ?? o['facilityId']} · ${o['reservationType'] == 'resident' ? '거주자' : '일반'}',
@@ -178,6 +184,12 @@ class _HomeDataState extends State<HomeData> {
                 '${_time(o['opensAt'])}\n이용 기간 ${o['periodStart']} ~ ${o['periodEnd']}',
               ),
               trailing: _bookingLink(context, links[o['facilityId']]),
+            ),
+          for (final f in missingOpenings)
+            ListTile(
+              title: Text(f['name'] as String),
+              subtitle: const Text('오픈 일정 미확인'),
+              trailing: _bookingLink(context, f['reservationUrl']),
             ),
           const Text('예약 가능한 자리'),
           if ((current['slots'] as List).isEmpty)
