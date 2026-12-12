@@ -1,6 +1,7 @@
 import { recordObservation } from './observation-store.ts';
 import type { Observation } from './observations.ts';
 import type { Store } from './store.ts';
+import { trustedTime } from './trusted-clock.ts';
 
 type ProviderResult = { status: 'success'; complete: true; slots: Extract<Observation, { status: 'success' }>['slots'] }
   | { status: 'failed' | 'incomplete' };
@@ -26,9 +27,10 @@ export function allocateAttempt(store: Store, facilityId: string, scope: string)
   });
 }
 
-export async function collect(store: Store, facilityId: string, scope: string, provider: Provider, clock = Date.now) {
+export async function collect(store: Store, facilityId: string, scope: string, provider: Provider, clock = Date.now, reference?: () => number) {
   const attempt = allocateAttempt(store, facilityId, scope);
   const startedAt = clock();
+  const trustedStart = trustedTime(startedAt, reference);
   let result: ProviderResult;
   try { result = await provider(facilityId, scope); }
   catch { result = { status: 'failed' }; }
@@ -36,11 +38,17 @@ export async function collect(store: Store, facilityId: string, scope: string, p
     ? { ...result, facilityId, scope, sequence: attempt } as Observation
     : result as Observation;
   const finishedAt = clock();
+  const trustedEnd = trustedTime(finishedAt, reference);
   if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || startedAt < 0 ||
       finishedAt < startedAt || finishedAt > Number.MAX_SAFE_INTEGER - 300_000) {
     // No timestamp from an anomalous clock may make a snapshot look fresh.
     const fallback = Number.isSafeInteger(finishedAt) && finishedAt >= 0 && finishedAt <= Number.MAX_SAFE_INTEGER - 300_000 ? finishedAt : 0;
     return recordObservation(store, facilityId, scope, attempt, { status: 'incomplete' }, fallback);
   }
-  return recordObservation(store, facilityId, scope, attempt, observation, finishedAt, startedAt);
+  if (reference && (trustedStart === null || trustedEnd === null || trustedEnd < trustedStart)) {
+    return recordObservation(store, facilityId, scope, attempt, { status: 'incomplete' }, finishedAt);
+  }
+  // Without an independent reference, preserve only the untimed legacy snapshot.
+  return recordObservation(store, facilityId, scope, attempt, observation,
+    trustedEnd ?? finishedAt, trustedStart ?? undefined);
 }

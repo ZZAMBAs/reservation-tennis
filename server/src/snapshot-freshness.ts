@@ -1,8 +1,10 @@
 import type { Store } from './store.ts';
+import { trustedTime } from './trusted-clock.ts';
 
 // Offline predicate only; recipient and delivery validation remain separate work.
-export function snapshotFresh(store: Store, facilityId: string, scope: string, now: number): boolean {
-  if (!Number.isSafeInteger(now) || now < 0) return false;
+export function snapshotFresh(store: Store, facilityId: string, scope: string, wall: number, reference?: () => number): boolean {
+  const now = trustedTime(wall, reference);
+  if (now === null) return false;
   const facility = store.facilities().find((entry) => entry.id === facilityId);
   if (!facility || facility.supportMode === 'open_only' || !facility.staleAfterMs) return false;
   const row = store.database.prepare(`SELECT s.last_status, t.observed_at FROM observation_snapshots s
