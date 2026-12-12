@@ -5,7 +5,7 @@ export type Observation =
 
 // Completeness, identity stability and sequence assignment must be verified by the caller.
 // Preserve raw entries until validation: a Map would silently discard duplicate IDs.
-function validated(observation: Observation): Map<string, SlotState['state']> | null {
+export function validated(observation: Observation): Map<string, SlotState['state']> | null {
   if (observation.status !== 'success' || observation.complete !== true ||
       typeof observation.facilityId !== 'string' || !observation.facilityId.trim() ||
       typeof observation.scope !== 'string' || !observation.scope.trim() ||
