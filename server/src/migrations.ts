@@ -103,6 +103,24 @@ export const migrations: readonly string[] = [
     delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0, 1)),
     PRIMARY KEY(facility_id, scope, sequence, slot_id)
   ) STRICT;`,
+  `CREATE TABLE snapshot_times (
+    facility_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    observed_at INTEGER NOT NULL CHECK(observed_at >= 0),
+    PRIMARY KEY(facility_id, scope),
+    FOREIGN KEY(facility_id, scope) REFERENCES observation_snapshots(facility_id, scope) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE transition_metadata (
+    facility_id TEXT NOT NULL, scope TEXT NOT NULL, sequence INTEGER NOT NULL, slot_id TEXT NOT NULL,
+    observed_at INTEGER NOT NULL CHECK(observed_at >= 0), starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL CHECK(ends_at > starts_at),
+    reservation_type TEXT NOT NULL CHECK(reservation_type IN ('general', 'resident')),
+    PRIMARY KEY(facility_id, scope, sequence, slot_id),
+    FOREIGN KEY(facility_id, scope, sequence, slot_id)
+      REFERENCES transition_outbox(facility_id, scope, sequence, slot_id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TRIGGER transition_metadata_immutable BEFORE UPDATE ON transition_metadata
+    BEGIN SELECT RAISE(ABORT, 'immutable transition metadata'); END;`,
 ];
 
 export function migrate(database: DatabaseSync, steps: readonly string[] = migrations): void {

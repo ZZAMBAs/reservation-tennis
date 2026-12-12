@@ -26,13 +26,21 @@ export function allocateAttempt(store: Store, facilityId: string, scope: string)
   });
 }
 
-export async function collect(store: Store, facilityId: string, scope: string, provider: Provider) {
+export async function collect(store: Store, facilityId: string, scope: string, provider: Provider, clock = Date.now) {
   const attempt = allocateAttempt(store, facilityId, scope);
+  const startedAt = clock();
   let result: ProviderResult;
   try { result = await provider(facilityId, scope); }
   catch { result = { status: 'failed' }; }
   const observation = result?.status === 'success'
     ? { ...result, facilityId, scope, sequence: attempt } as Observation
     : result as Observation;
-  return recordObservation(store, facilityId, scope, attempt, observation);
+  const finishedAt = clock();
+  if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || startedAt < 0 ||
+      finishedAt < startedAt || finishedAt > Number.MAX_SAFE_INTEGER - 300_000) {
+    // No timestamp from an anomalous clock may make a snapshot look fresh.
+    const fallback = Number.isSafeInteger(finishedAt) && finishedAt >= 0 && finishedAt <= Number.MAX_SAFE_INTEGER - 300_000 ? finishedAt : 0;
+    return recordObservation(store, facilityId, scope, attempt, { status: 'incomplete' }, fallback);
+  }
+  return recordObservation(store, facilityId, scope, attempt, observation, finishedAt, startedAt);
 }
