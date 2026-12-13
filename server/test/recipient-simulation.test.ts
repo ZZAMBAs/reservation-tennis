@@ -4,9 +4,18 @@ import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../src/database.ts';
-import { recordObservation } from '../src/observation-store.ts';
+import { recordObservation as persistObservation } from '../src/observation-store.ts';
+import { collect } from '../src/collector.ts';
 import { materializeRecipients, claimRecipientSimulation, finishRecipientSimulation } from '../src/recipient-simulation.ts';
 import { Store } from '../src/store.ts';
+
+// Existing fixtures provide attempts directly; production allocation captures this before collection.
+function recordObservation(...args: Parameters<typeof persistObservation>) {
+  const [store, facilityId, scope, attempt] = args;
+  store.database.prepare(`INSERT OR IGNORE INTO observation_attempt_epochs
+    SELECT ?, ?, ?, value FROM settings_change_clock WHERE id = 1`).run(facilityId, scope, attempt);
+  return persistObservation(...args);
+}
 
 async function simulateRecipient(store: Store, key: { facilityId: string; scope: string; sequence: number; slotId: string },
     uid: string, clock: () => number, fake: () => Promise<void>, reference?: () => number,
@@ -234,5 +243,36 @@ test('recreated identical device invalidates an old claim and re-opt-in cannot r
     store.saveSettings('first', settings(true), 1);
     assert.equal(claimRecipientSimulation(store, key, 'first', 30_101, () => 30_101, () => true), null);
     assert.equal(materializeRecipients(store, key, 101, () => 101, () => true), 0);
+  } finally { database.close(); }
+});
+
+test('same-tick consent changes during collection do not materialize the old event', async () => {
+  const database = openDatabase(':memory:');
+  try {
+    const store = new Store(database);
+    store.saveFacility({ id: 'test', provider: 'fake', name: 'Test', reservationUrl: 'https://example.com/',
+      supportMode: 'public_page', staleAfterMs: 100_000, reservationTypes: ['general'], checkedAt: null });
+    const settings = (vacancyAlerts: boolean) => ({ selections: [{ facilityId: 'test', types: ['general'] }], openAlerts: false, vacancyAlerts, rules: [] });
+    for (const uid of ['changed', 'unaffected']) {
+      store.saveSettings(uid, settings(true), 1000);
+      store.saveDevice(uid, uid, `target-${uid}`, true, 1000);
+    }
+    const result = (state: 'occupied' | 'available') => ({ status: 'success' as const, complete: true as const,
+      slots: [{ id: 'court', state, startsAt: 1_800_000_000_000, endsAt: 1_800_003_600_000, reservationType: 'general' as const }] });
+    await collect(store, 'test', 'day', async () => result('occupied'), () => 1000, () => 1000);
+    let release!: () => void;
+    const pending = collect(store, 'test', 'day', async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return result('available');
+    }, () => 1000, () => 1000);
+    store.saveSettings('changed', settings(false), 1000);
+    store.saveSettings('changed', settings(true), 1000);
+    release();
+    assert.deepEqual((await pending).transitions, ['court']);
+    const key = { facilityId: 'test', scope: 'day', sequence: 1, slotId: 'court' };
+    assert.equal(materializeRecipients(store, key, 1000, () => 1000, () => true), 1);
+    assert.deepEqual(database.prepare('SELECT uid FROM recipient_events').all().map((row) => row.uid), ['unaffected']);
+    assert.equal(claimRecipientSimulation(store, key, 'changed', 1000, () => 1000, () => true), null);
+    assert.ok(claimRecipientSimulation(store, key, 'unaffected', 1000, () => 1000, () => true));
   } finally { database.close(); }
 });

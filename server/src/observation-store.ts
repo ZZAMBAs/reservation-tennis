@@ -45,12 +45,13 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
     const enqueue = store.database.prepare('INSERT OR IGNORE INTO transition_outbox (facility_id, scope, sequence, slot_id, expires_at, next_attempt_at) VALUES (?, ?, ?, ?, ?, ?)');
     const metadata = store.database.prepare(`INSERT OR IGNORE INTO transition_metadata
       (facility_id, scope, sequence, slot_id, observed_at, starts_at, ends_at, reservation_type, settings_epoch)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT value FROM settings_change_clock WHERE id = 1))`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT settings_epoch FROM observation_attempt_epochs
+        WHERE facility_id = ? AND scope = ? AND attempt = ?))`);
     for (const id of transitions) {
       enqueue.run(facilityId, scope, attempt, id, now + 300_000, now);
       const slot = valid.get(id)!;
       if (previousTime !== undefined && observedAt !== undefined && slot.startsAt !== undefined && slot.endsAt !== undefined && slot.reservationType !== undefined) {
-        metadata.run(facilityId, scope, attempt, id, observedAt, slot.startsAt, slot.endsAt, slot.reservationType);
+        metadata.run(facilityId, scope, attempt, id, observedAt, slot.startsAt, slot.endsAt, slot.reservationType, facilityId, scope, attempt);
       }
     }
     return { status: 'success', transitions };

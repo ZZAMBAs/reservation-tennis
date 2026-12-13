@@ -123,6 +123,10 @@ export const migrations: readonly string[] = [
     BEGIN SELECT RAISE(ABORT, 'immutable transition metadata'); END;`,
   `CREATE TABLE settings_change_clock (id INTEGER PRIMARY KEY CHECK(id = 1), value INTEGER NOT NULL CHECK(value >= 0)) STRICT;
   INSERT INTO settings_change_clock VALUES (1, 0);
+  CREATE TABLE observation_attempt_epochs (
+    facility_id TEXT NOT NULL REFERENCES facilities(id), scope TEXT NOT NULL, attempt INTEGER NOT NULL,
+    settings_epoch INTEGER NOT NULL, PRIMARY KEY(facility_id, scope, attempt)
+  ) STRICT;
   CREATE TABLE account_revisions (
     uid TEXT PRIMARY KEY NOT NULL REFERENCES accounts(uid) ON DELETE CASCADE,
     settings_epoch INTEGER NOT NULL DEFAULT 0, device_revision INTEGER NOT NULL DEFAULT 0

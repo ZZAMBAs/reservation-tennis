@@ -23,6 +23,8 @@ export function allocateAttempt(store: Store, facilityId: string, scope: string)
     store.database.prepare(`INSERT INTO observation_attempts VALUES (?, ?, ?)
       ON CONFLICT(facility_id, scope) DO UPDATE SET last_allocated = excluded.last_allocated`)
       .run(facilityId, scope, attempt);
+    store.database.prepare(`INSERT INTO observation_attempt_epochs
+      SELECT ?, ?, ?, value FROM settings_change_clock WHERE id = 1`).run(facilityId, scope, attempt);
     return attempt;
   });
 }
