@@ -12,7 +12,12 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
     if (!facility || facility.supportMode === 'open_only') throw new Error('collection_not_supported');
     const row = store.database.prepare('SELECT * FROM observation_snapshots WHERE facility_id = ? AND scope = ?')
       .get(facilityId, scope);
-    if (row && attempt <= (row.attempt_sequence as number)) return { status: 'ignored', transitions: [] as string[] };
+    const cleanup = (watermark: number) => store.database.prepare(`DELETE FROM observation_attempt_epochs
+      WHERE facility_id = ? AND scope = ? AND attempt <= ?`).run(facilityId, scope, watermark);
+    if (row && attempt <= (row.attempt_sequence as number)) {
+      cleanup(row.attempt_sequence as number);
+      return { status: 'ignored', transitions: [] as string[] };
+    }
     const previousTime = store.database.prepare('SELECT observed_at FROM snapshot_times WHERE facility_id = ? AND scope = ?').get(facilityId, scope);
     const validTime = observedAt === undefined || (Number.isSafeInteger(observedAt) && observedAt >= 0 && observedAt <= now &&
       (previousTime === undefined || observedAt >= (previousTime.observed_at as number)));
@@ -22,6 +27,7 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
       store.database.prepare(`INSERT INTO observation_snapshots VALUES (?, ?, -1, ?, '[]', ?)
         ON CONFLICT(facility_id, scope) DO UPDATE SET attempt_sequence = excluded.attempt_sequence, last_status = excluded.last_status`)
         .run(facilityId, scope, attempt, status);
+      cleanup(attempt);
       return { status, transitions: [] as string[] };
     }
     if (input.status !== 'success') throw new Error('invalid_observation');
@@ -54,6 +60,7 @@ export function recordObservation(store: Store, facilityId: string, scope: strin
         metadata.run(facilityId, scope, attempt, id, observedAt, slot.startsAt, slot.endsAt, slot.reservationType, facilityId, scope, attempt);
       }
     }
+    cleanup(attempt);
     return { status: 'success', transitions };
   });
 }
